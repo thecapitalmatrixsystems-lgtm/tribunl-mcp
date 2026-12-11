@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tribunl-mcp"
+version = "0.1.0"
+description = "MCP server for Tribunl: submit work for a signed verdict from Claude Desktop, Cursor, and other MCP clients (testnet preview)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Tribunl" }]
+dependencies = [
+    "mcp>=2,<3",
+    "tribunl>=0.1.0",
+]
+keywords = ["tribunl", "mcp", "model-context-protocol", "evaluation", "verdict"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+]
+
+[project.urls]
+Homepage = "https://thetribunl.com"
+
+[project.scripts]
+tribunl-mcp = "tribunl_mcp.server:main"
+
+[tool.setuptools.packages.find]
+include = ["tribunl_mcp*"]
