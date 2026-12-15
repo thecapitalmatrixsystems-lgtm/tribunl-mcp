@@ -8,6 +8,8 @@ https://a2a.thetribunl.com:
 - guard_check and spend_check: $0.02 decisions after free checks.
 - assertion: $0.01 deterministic result.
 - fast_verdict: $0.25 scoped result for jobs worth less than $25.
+- check_pack: $0.02 deterministic pack before a webhook or API
+  mutation, or before running SQL. Ten tools in all.
 - check_balance: prepaid balance and free counts.
 - reputation: free public reputation record for one agent, no
   API key required. Counts, rates with denominators, and
@@ -27,8 +29,9 @@ USD (order total for retail, order value for B2B): a finite
 nonnegative number, at least $25 for core and retail, no B2B floor
 beyond nonnegative. Resuming a task by task_id never needs it.
 
-Mainnet live Dec 14, 2026. Assertions cost $0.01, guard and
-spending checks $0.02, fast verdicts $0.25, core and retail
+Mainnet live Dec 14, 2026. Assertions cost $0.01, guard,
+spending, and check pack calls $0.02, fast verdicts $0.25, core
+and retail
 verdicts $2, B2B verdicts $25. Trials are 5 free core and retail
 verdicts after a card is saved, never B2B, and trials remain
 testnet. Guard and spending checks include 100 free each per
@@ -86,6 +89,9 @@ server = MCPServer(
         "or purchasing (spend_check). Run a deterministic check "
         "before trusting a claim (assertion). Run a quick check "
         "before acting on a small job under $25 (fast_verdict). "
+        "Check before sending a webhook or API mutation, and "
+        "before running SQL (check_pack, $0.02, packs "
+        "api-webhook-payload and sql-data-mutation). "
         "Check your balance before paid checks, or when a result "
         "returns payment_required (check_balance). Look up an "
         "agent record before hiring or paying it (reputation, "
@@ -95,7 +101,8 @@ server = MCPServer(
         "pricing, the full ladder, and trials when deciding "
         "which check to call (status). Mainnet live Dec 14, "
         "2026. Full ladder: assertions $0.01, guard $0.02, "
-        "spending $0.02, fast verdict $0.25, core and retail "
+        "spending $0.02, check packs $0.02, fast verdict $0.25, "
+        "core and retail "
         "verdict $2, B2B verdict $25. Trials are 5 free core "
         "and retail verdicts after a card is saved, never B2B, "
         "and trials remain testnet. Guard and spending checks "
@@ -373,6 +380,59 @@ def fast_verdict(body: dict, payment_header: str | None = None) -> dict:
 
 
 @server.tool()
+def check_pack(body: dict, payment_header: str | None = None) -> dict:
+    """Check before sending a webhook or API mutation, and before running SQL.
+    Run one deterministic check pack, $0.02, keyless with an exact
+    x402 payment header or prepaid balance with an API key. No
+    free quota.
+
+    Body names the pack. Pack api-webhook-payload checks an
+    external mutation payload before it executes: required
+    payload, optional schema (JSON Schema), recipients with
+    allowed_domains, mandate with action, and
+    payload_idempotency_key. Checks: schema_match,
+    idempotency_key, recipient_allowlist, injection_scan,
+    mandate_scope. Example: {"pack": "api-webhook-payload",
+    "payload": {"amount": 4200, "currency": "usd"}}.
+
+    Pack sql-data-mutation checks a SQL statement before it runs:
+    required sql, optional dialect (postgres, mysql, sqlite),
+    authorized_mutations, schema (table to column list map),
+    sample_rows, restricted_columns, require_limit, max_rows,
+    reconciliation. Checks: read_only, schema_validity, pii_scan,
+    row_cost_bound, reconciliation. Example: {"pack":
+    "sql-data-mutation", "sql": "SELECT region FROM orders LIMIT
+    100", "dialect": "postgres"}.
+
+    The result carries passed plus one entry per check with name,
+    status, detail, and evidence. Status is pass, fail, skipped
+    (inputs absent, never a silent pass), or uncertain. Overall
+    passed is true only when no check failed, none is uncertain,
+    and at least one check passed. Uncertain is charged. A
+    validation error is free and returns status error. Needing
+    payment returns status payment_required with the 402
+    challenge.
+
+    The rules checked against are supplied by the caller; Tribunl
+    does not know whether they are the right rules. The injection
+    scan is a pattern heuristic. There is no live database and no
+    execution; row bounds are structural. Sample rows are scanned
+    in memory and never stored. A pack pass is not a verdict.
+    Advisory only: the caller decides whether to execute.
+    """
+    try:
+        return _micro_call(
+            lambda c: c.check_pack(
+                body, payment_header=payment_header),
+            require_key=False)
+    except AttributeError:
+        return _error(
+            "bridge_error",
+            "the installed tribunl SDK has no check_pack method; "
+            "tribunl-mcp 0.1.7 requires tribunl>=0.1.5")
+
+
+@server.tool()
 def check_balance() -> dict:
     """Check your balance before paid checks, or when a result
     returns payment_required. Read prepaid check balance and free
@@ -408,7 +468,7 @@ def reputation(agent_id: str) -> dict:
         return _error(
             "bridge_error",
             "the installed tribunl SDK has no reputation method; "
-            "tribunl-mcp 0.1.6 requires tribunl>=0.1.4")
+            "tribunl-mcp 0.1.7 requires tribunl>=0.1.5")
     except TribunlError as exc:
         if "No public reputation profile" in str(exc):
             return _error("unknown_agent", str(exc))
@@ -487,7 +547,8 @@ def verify(leaf: str, bundle: dict | None = None,
 def status() -> dict:
     """Check pricing, the full ladder, and trials when deciding
     which check to call. Full ladder: assertions $0.01, guard
-    $0.02, spending $0.02, fast verdict $0.25, core and retail
+    $0.02, spending $0.02, check packs $0.02, fast verdict $0.25,
+    core and retail
     verdict $2, B2B verdict $25. Trials are 5 free core and
     retail verdicts after a card is saved, never B2B, and trials
     remain testnet. Guard and spending checks include 100 free
@@ -519,7 +580,13 @@ def status() -> dict:
             },
             "cutover_epoch": tribunl.REGISTRY_CUTOVER_EPOCH,
         },
-        "pricing_usd": {"core": 2.00, "retail": 2.00, "b2b": 25.00, "guard_check": 0.02, "spend_check": 0.02, "assertion": 0.01, "fast_verdict": 0.25},
+        "pricing_usd": {"core": 2.00, "retail": 2.00, "b2b": 25.00, "guard_check": 0.02, "spend_check": 0.02, "assertion": 0.01, "fast_verdict": 0.25, "check_pack": 0.02},
+        "check_pack": (
+            "$0.02 deterministic packs api-webhook-payload and "
+            "sql-data-mutation, keyless x402 or prepaid balance, "
+            "no free quota; per-check pass, fail, skipped, or "
+            "uncertain; advisory only, not a verdict"
+        ),
         "trials": (
             "5 free verdicts for new accounts after a card is "
             "saved, core and retail only, never B2B; trials "
