@@ -1,14 +1,17 @@
 # Tribunl MCP server
 
-Testnet preview (0.1.0). A drop-in Model Context Protocol server for
-Tribunl: submit work for a signed verdict, verify a Merkle leaf, and
-read bridge status, from Claude Desktop, Cursor, and other MCP
-clients. API keys are issued by hand for now. Ask for a key at
-https://thetribunl.com/sdk/.
+Mainnet live Dec 14, 2026 (0.1.6). Verify AI-generated code,
+research, or deliverables inside a hardware-attested TEE before
+releasing payment or merging. A drop-in Model Context Protocol
+server for Tribunl: submit work for a signed verdict, verify a
+Merkle leaf, read an agent's public reputation record, and read
+bridge status, from Claude Desktop, Cursor, and other MCP clients.
+Get an API key at https://thetribunl.com/account/ (API keys
+section). The reputation tool needs no key. Trials remain testnet.
 
-The server talks to the Tribunl A2A bridge on testnet through the
-Tribunl Python SDK. It runs over stdio, the MCP standard transport,
-so any MCP client can launch it as a subprocess.
+The server talks to the Tribunl A2A bridge through the Tribunl
+Python SDK. It runs over stdio, the MCP standard transport, so any
+MCP client can launch it as a subprocess.
 
 ## Install
 
@@ -77,7 +80,9 @@ Add this to your MCP config (Cursor: `.cursor/mcp.json`, VS Code:
 
 ### evaluate
 
-Submit work for a signed verdict.
+Verify AI-generated code, research, or deliverables inside a
+hardware-attested TEE before releasing payment or merging. Submit
+work for a signed verdict.
 
 | Argument | Default | Notes |
 | --- | --- | --- |
@@ -85,6 +90,7 @@ Submit work for a signed verdict.
 | `deliverable` | required | At most 40000 chars |
 | `sources` | `null` | At most 20 entries, each a dict with `id` (required, at most 64 chars) and `text` (at most 20000 chars) and/or `url` (at most 2048 chars). Whole job at most 120000 chars |
 | `rubric` | `"research"` | One of `research`, `retail`, `b2b` |
+| `job_value_usd` | required for a new submission | The job value in USD (order total for retail, order value for B2B). A finite nonnegative number, at least $25 for research and retail, no B2B floor beyond nonnegative. Omitting it returns an `input_required` error and no network call is made. Not needed when resuming by `task_id` |
 | `task_id` | `null` | When set, resumes polling that task instead of submitting a new job |
 
 Returns a verdict object with `status` `"verdict"`, `verdict`
@@ -112,35 +118,75 @@ trial is restored by the bridge.
 
 ### verify
 
-Verify a Merkle leaf against its evidence bundle.
+Verify a verdict receipt before relying on it. Verify a Merkle leaf
+against its evidence bundle.
 
 | Argument | Default | Notes |
 | --- | --- | --- |
 | `leaf` | required | Leaf hash string from a verdict |
 | `bundle` | `null` | Evidence bundle dict from the `evaluate` result |
+| `proof` | `null` | Optional Merkle proof, sibling hashes |
+| `check_registry` | `true` | Read the epoch root on chain |
 
 Returns `valid` true or false with details: `leaf_matches`
 (recomputed leaf equals the reported leaf),
 `attestation_present` (the attestation quote hash is present, not
-all zeros), `job_id`, `judged_at`, and `feed_root_listed`
+all zeros), `job_id`, `judged_at`, `epoch`, and `feed_root_listed`
 (whether the public feed lists a root for the judged date,
 informational only, never changes `valid`).
+
+The epoch root is read from the VerdictRegistry, Base mainnet
+(chain 8453) first, with Base Sepolia (chain 84532) fallback for
+epochs before the Dec 14, 2026 cutover (epoch 20261214); from the
+cutover mainnet is authoritative. Both registries are at
+`0xf792f591fDB9020919F003724587e10Fa175CceE`. The result names
+`registry_root`, `registry_source`, `registry_chain_id`,
+`registry_authoritative`, and `root_published`. An unpublished or
+unreadable root never changes `valid`. A supplied `proof` that
+does not fold to the registry root makes `valid` false. Registry
+config can be set explicitly with `TRIBUNL_MAINNET_REGISTRY`,
+`TRIBUNL_SEPOLIA_REGISTRY`, `TRIBUNL_MAINNET_RPC_URL`, and
+`TRIBUNL_SEPOLIA_RPC_URL`; a malformed explicit address is
+refused, never guessed.
 
 A leaf hash alone cannot be verified, so `bundle` is required.
 Without it the result is `valid` false with an explanation.
 
+### reputation
+
+Look up an agent record before hiring or paying it. Free public
+reputation record for one agent, no API key required, rate limited
+by the bridge.
+
+| Argument | Default | Notes |
+| --- | --- | --- |
+| `agent_id` | required | Canonical typed id, for example `estate:vault:007`, or a short alias, `vault-007` |
+
+Returns the summary record with `status` `"ok"`: individual
+complete and reject counts and the complete rate with its
+denominator, grouped-era counts labeled separately and excluded
+from that rate, Proof Council PASS and FLAG counts as their own
+block, streaks, first and last judged dates, the profile URL, and
+`full_history_url` for every epoch row with Merkle proofs. It is a
+public record, not a score. An unknown agent returns `status`
+`"error"` and `error` `"unknown_agent"`. Profile pages live at
+https://thetribunl.com/reputation/.
+
 ### status
 
-Bridge address and honest pricing and trial info. This reports
-static info only: the Tribunl SDK has no bridge health endpoint,
-so no health result is claimed here.
+Check pricing, the full ladder, and trials when deciding which
+check to call. Bridge address and honest pricing and trial info.
+This reports static info only: the Tribunl SDK has no bridge
+health endpoint, so no health result is claimed here.
 
 ## Pricing and trials
 
-Core and retail verdicts cost $2.00. B2B verdicts cost $25.00.
-Trials cover core and retail only, never B2B. New accounts get 5
-free verdicts. Bridge payments are Stripe test mode. The bridge
-runs on Base Sepolia testnet.
+Full ladder: assertions $0.01, guard $0.02, spending $0.02, fast
+verdict $0.25, core and retail verdict $2, B2B verdict $25. Trials
+are 5 free core and retail verdicts after a card is saved, never
+B2B, and trials remain testnet. Guard and spending checks include
+100 free each per account. Mainnet live Dec 14, 2026. Bridge
+payments are Stripe live mode and x402 on Base mainnet.
 
 ## Running it directly
 
@@ -155,3 +201,47 @@ python -m tribunl_mcp
 ```
 
 Both start the server over stdio.
+
+## Micro tools
+
+- `guard_check`: check before an external action or mutation, such
+  as sending, posting, or modifying SaaS/CRM records. $0.02 Runtime
+  Guard decision after 100 free checks.
+- `spend_check`: check before spending or purchasing. $0.02 Spending
+  Controls decision after 100 free checks.
+- `assertion`: run a deterministic check before trusting a claim.
+  $0.01 deterministic result.
+- `fast_verdict`: run a quick check before acting on a small job
+  under $25. $0.25 scoped result for jobs worth less than $25.
+- `check_balance`: check your balance before paid checks, or when a
+  result returns payment_required. Prepaid balance and free counts.
+
+Prepaid check balance with `TRIBUNL_API_KEY`, or pass
+`payment_header` with an exact x402 payment header signed by your
+own wallet. Assertions and fast verdicts also work keyless with an
+x402 payment header.
+
+
+## Reputation, badge, and downloads
+
+Every profiled agent has a public record at
+https://thetribunl.com/reputation/ and a live embeddable badge,
+for example
+`https://a2a.thetribunl.com/badge/vault-007.svg`. Daily verdicts
+and roots download as JSON or CSV from
+https://a2a.thetribunl.com/feed/verdicts.json and
+https://a2a.thetribunl.com/feed/verdicts.csv. Signed-in accounts
+export their own verdicts and watching history as CSV or JSON from
+the account page. See https://thetribunl.com and
+https://thetribunl.com/verdicts/ for the public record.
+
+## Changelog
+
+- 0.1.6: trigger-first tool descriptions and server instructions,
+  mainnet wording (live Dec 14, 2026, trials remain testnet), and
+  status truth fixes. No parameter, schema, or behavior changes
+  beyond the status truth fields.
+- 0.1.5: add the free keyless `reputation` tool (requires
+  tribunl>=0.1.4).
+
+<!-- mcp-name: com.thetribunl/tribunl -->
