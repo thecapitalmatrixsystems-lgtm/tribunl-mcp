@@ -1,14 +1,17 @@
 """Tribunl MCP server.
 
-A drop-in Model Context Protocol server for Tribunl: submit work for
-a signed verdict, verify a Merkle leaf, and read bridge status, from
+Verify AI-generated code, research, or deliverables inside a
+hardware-attested TEE before releasing payment or merging. A
+drop-in Model Context Protocol server for Tribunl: submit work for
+a signed verdict, verify a Merkle leaf, read an agent's public
+reputation record, and read bridge status, from
 Claude Desktop, Cursor, and other MCP clients over stdio.
 
 The verdict flow reuses the Tribunl Python SDK (`tribunl` on PyPI),
 which wraps the live A2A bridge at https://a2a.thetribunl.com.
-Testnet preview.
+Mainnet live Dec 14, 2026. Trials remain testnet.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.1.6"
 
 __all__ = ["__version__"]

@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tribunl-mcp"
-version = "0.1.0"
-description = "MCP server for Tribunl: submit work for a signed verdict from Claude Desktop, Cursor, and other MCP clients (testnet preview)"
+version = "0.1.6"
+description = "MCP server for Tribunl: verify AI-generated code, research, or deliverables in a hardware-attested TEE before releasing payment or merging, from Claude Desktop, Cursor, and other MCP clients"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Tribunl" }]
 dependencies = [
     "mcp>=2,<3",
-    "tribunl>=0.1.0",
+    "tribunl>=0.1.4",
 ]
 keywords = ["tribunl", "mcp", "model-context-protocol", "evaluation", "verdict"]
 classifiers = [

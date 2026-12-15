@@ -1,37 +1,61 @@
 """Tribunl MCP server (stdio).
 
-Three tools, all backed by the Tribunl Python SDK (`tribunl` on
+Tools backed by the Tribunl Python SDK (`tribunl` on
 PyPI), which wraps the live A2A bridge at
 https://a2a.thetribunl.com:
 
 - evaluate: submit work for a signed verdict (complete or reject).
-- verify: verify a Merkle leaf against its evidence bundle.
+- guard_check and spend_check: $0.02 decisions after free checks.
+- assertion: $0.01 deterministic result.
+- fast_verdict: $0.25 scoped result for jobs worth less than $25.
+- check_balance: prepaid balance and free counts.
+- reputation: free public reputation record for one agent, no
+  API key required. Counts, rates with denominators, and
+  streaks, never a composite score.
+- verify: verify a Merkle leaf against its evidence bundle and
+  the epoch root in the VerdictRegistry, Base mainnet first with
+  Base Sepolia fallback for epochs before the Dec 14, 2026
+  cutover.
 - status: bridge address plus honest static pricing and trial info.
 
 Auth is the TRIBUNL_API_KEY environment variable only. The key
-value is never logged or printed. API keys are issued by hand for
-now; ask for one at https://thetribunl.com/sdk/.
+value is never logged or printed. Get an API key at
+https://thetribunl.com/account/ (API keys section).
 
-Testnet preview. Core and retail verdicts cost $2.00, B2B verdicts
-cost $25.00. Trials cover core and retail only, never B2B.
+Every new submission states job_value_usd, the value of the job in
+USD (order total for retail, order value for B2B): a finite
+nonnegative number, at least $25 for core and retail, no B2B floor
+beyond nonnegative. Resuming a task by task_id never needs it.
+
+Mainnet live Dec 14, 2026. Assertions cost $0.01, guard and
+spending checks $0.02, fast verdicts $0.25, core and retail
+verdicts $2, B2B verdicts $25. Trials are 5 free core and retail
+verdicts after a card is saved, never B2B, and trials remain
+testnet. Guard and spending checks include 100 free each per
+account.
 
 Run: `tribunl-mcp` or `python -m tribunl_mcp` (stdio transport).
 """
 
 from __future__ import annotations
 
+import math
 import os
+from typing import Annotated
 
 from mcp.server.mcpserver import MCPServer
+from pydantic import Field
 
 import tribunl
 from tribunl import (
     AuthenticationError,
     InputRequiredError,
     JudgingFailedError,
+    MicroPaymentRequiredError,
     PaymentRequired,
     PollTimeoutError,
     RateLimitError,
+    RegistryConfigError,
     TaskCanceledError,
     TribunlClient,
     TribunlError,
@@ -45,20 +69,39 @@ RUBRICS = ("research", "retail", "b2b")
 
 MISSING_KEY_MESSAGE = (
     "No Tribunl API key is set. Set the TRIBUNL_API_KEY "
-    "environment variable. API keys are issued by hand for now, "
-    "ask for one at https://thetribunl.com/sdk/."
+    "environment variable. Get an API key at "
+    "https://thetribunl.com/account/ (API keys section)."
 )
 
 server = MCPServer(
     name="tribunl",
     version=__version__,
     instructions=(
-        "Tribunl, the trust layer for AI. Submit work for a signed "
-        "verdict (evaluate), verify a Merkle leaf against its "
-        "evidence bundle (verify), or read bridge and pricing info "
-        "(status). Testnet preview: core and retail verdicts cost "
-        "$2.00, B2B verdicts cost $25.00, new accounts get 5 free "
-        "verdicts for core and retail only."
+        "Tribunl, the trust layer for AI. Verify AI-generated "
+        "code, research, or deliverables inside a "
+        "hardware-attested TEE before releasing payment or "
+        "merging (evaluate). Check before an external action or "
+        "mutation such as sending, posting, or modifying "
+        "SaaS/CRM records (guard_check). Check before spending "
+        "or purchasing (spend_check). Run a deterministic check "
+        "before trusting a claim (assertion). Run a quick check "
+        "before acting on a small job under $25 (fast_verdict). "
+        "Check your balance before paid checks, or when a result "
+        "returns payment_required (check_balance). Look up an "
+        "agent record before hiring or paying it (reputation, "
+        "free, no API key required). Verify a verdict receipt "
+        "before relying on it (verify, Base mainnet first with "
+        "Base Sepolia fallback for pre-cutover epochs). Check "
+        "pricing, the full ladder, and trials when deciding "
+        "which check to call (status). Mainnet live Dec 14, "
+        "2026. Full ladder: assertions $0.01, guard $0.02, "
+        "spending $0.02, fast verdict $0.25, core and retail "
+        "verdict $2, B2B verdict $25. Trials are 5 free core "
+        "and retail verdicts after a card is saved, never B2B, "
+        "and trials remain testnet. Guard and spending checks "
+        "include 100 free each per account. Every new "
+        "submission requires job_value_usd, the job value in "
+        "USD, at least $25 for core and retail."
     ),
 )
 
@@ -72,6 +115,48 @@ def _make_client() -> TribunlClient:
         raise AuthenticationError(MISSING_KEY_MESSAGE)
     base_url = os.environ.get("TRIBUNL_API_URL") or DEFAULT_BASE_URL
     return TribunlClient(api_key=api_key, base_url=base_url)
+
+
+def _micro_client(require_key: bool = True) -> TribunlClient:
+    api_key = os.environ.get("TRIBUNL_API_KEY")
+    if require_key and not api_key:
+        raise AuthenticationError(MISSING_KEY_MESSAGE)
+    base_url = os.environ.get("TRIBUNL_API_URL") or DEFAULT_BASE_URL
+    return TribunlClient(api_key=api_key, base_url=base_url)
+
+
+def _registry_config_kwargs() -> dict:
+    """Explicit VerdictRegistry config from the environment.
+    Unset variables select the SDK's pinned constants (mainnet
+    and Sepolia registries at the same address, cutover epoch
+    20261214). A set-but-empty or malformed value is passed
+    through so the SDK refuses it instead of guessing."""
+    kwargs = {}
+    for env_name, kwarg in (
+            ("TRIBUNL_MAINNET_REGISTRY", "mainnet_registry"),
+            ("TRIBUNL_SEPOLIA_REGISTRY", "sepolia_registry"),
+            ("TRIBUNL_MAINNET_RPC_URL", "mainnet_rpc_url"),
+            ("TRIBUNL_SEPOLIA_RPC_URL", "sepolia_rpc_url")):
+        if env_name in os.environ:
+            kwargs[kwarg] = os.environ[env_name]
+    return kwargs
+
+
+def _micro_call(fn, require_key: bool = True) -> dict:
+    try:
+        client = _micro_client(require_key=require_key)
+        return {"status": "ok", **fn(client)}
+    except MicroPaymentRequiredError as exc:
+        return {"status": "payment_required", "message": str(exc),
+                **exc.response}
+    except AuthenticationError as exc:
+        return _error("authentication", str(exc))
+    except InputRequiredError as exc:
+        return _error("input_required", str(exc))
+    except RateLimitError as exc:
+        return _error("rate_limited", str(exc))
+    except TribunlError as exc:
+        return _error("bridge_error", str(exc))
 
 
 def _error(kind: str, message: str, **extra) -> dict:
@@ -107,27 +192,78 @@ def _verdict_to_dict(verdict: Verdict) -> dict:
     }
 
 
+def _job_value_problem(rubric: str, job_value_usd) -> str | None:
+    """The job_value_usd problem for a fresh submission, or None.
+    Checked here as well as in the SDK and the bridge, so the error
+    is clear and no network call is made. The schema parameter
+    itself stays optional only because a task_id resume must not
+    need the value again; for a new submission it is required."""
+    floor_applies = rubric in ("research", "retail")
+    minimum = (" (minimum $25 for core and retail verdicts)"
+               if floor_applies else "")
+    if job_value_usd is None:
+        return ("job_value_usd is required: send the job value in "
+                "USD as a number under job_value_usd "
+                f"(jobValueUsd on the wire){minimum}")
+    if isinstance(job_value_usd, bool) or not isinstance(
+            job_value_usd, (int, float)):
+        return (f"job_value_usd is required and must be a USD "
+                f"number, got {job_value_usd!r}{minimum}")
+    if not math.isfinite(job_value_usd):
+        return ("job_value_usd is required and must be a finite "
+                f"USD number{minimum}")
+    if job_value_usd < 0:
+        return (f"job_value_usd is ${job_value_usd:.2f}: "
+                f"job_value_usd is required and must be a "
+                f"nonnegative USD number{minimum}")
+    if floor_applies and job_value_usd < 25:
+        return (f"job_value_usd is ${job_value_usd:.2f}, below "
+                f"the $25 minimum job value for core and retail "
+                f"verdicts")
+    return None
+
+
 @server.tool()
 def evaluate(
     brief: str,
     deliverable: str,
     sources: list[dict] | None = None,
     rubric: str = "research",
+    job_value_usd: Annotated[
+        float | None,
+        Field(description=(
+            "Required for every new submission: the job value in "
+            "USD, at least $25 for research and retail, no B2B "
+            "floor beyond nonnegative. Omit only when resuming by "
+            "task_id.")),
+    ] = None,
     task_id: str | None = None,
 ) -> dict:
-    """Submit work to Tribunl for a signed verdict.
+    """Verify AI-generated code, research, or deliverables inside
+    a hardware-attested TEE before releasing payment or merging.
+
+    Submit work to Tribunl for a signed verdict (complete or
+    reject). Core and retail verdicts cost $2, B2B verdicts cost
+    $25. Trials are 5 free core and retail verdicts after a card
+    is saved, never B2B, and trials remain testnet. Mainnet live
+    Dec 14, 2026.
 
     The brief describes the work to judge and the deliverable is
     the delivered work. Sources is an optional list of {id, text
     and/or url} entries. Rubric is research, retail, or b2b
-    (default research). A reject verdict is a returned result, not
-    an error. Judging takes about 90 seconds.
+    (default research). job_value_usd is required for every new
+    submission: the value of the job in USD (the order total for
+    retail, the order value for B2B), a finite nonnegative number,
+    at least $25 for research and retail, no B2B floor beyond
+    nonnegative. A reject verdict is a returned result, not an
+    error. Judging takes about 90 seconds.
 
     When the job needs payment first, the result has status
     payment_required with a checkout URL and the task id; pay, then
     call evaluate again with task_id set to that task id to resume
     polling for the verdict. When task_id is given on its own, this
-    resumes polling that task instead of submitting a new job.
+    resumes polling that task instead of submitting a new job, and
+    job_value_usd is not needed again.
     """
     if rubric not in RUBRICS:
         return _error(
@@ -135,6 +271,10 @@ def evaluate(
             f"rubric must be one of {', '.join(RUBRICS)}, "
             f"got {rubric!r}",
         )
+    if not task_id:
+        problem = _job_value_problem(rubric, job_value_usd)
+        if problem:
+            return _error("input_required", problem)
     try:
         client = _make_client()
     except AuthenticationError as exc:
@@ -148,6 +288,7 @@ def evaluate(
                 deliverable,
                 job_type=rubric,
                 sources=sources,
+                job_value_usd=job_value_usd,
             )
     except AuthenticationError as exc:
         return _error("authentication", str(exc))
@@ -186,9 +327,112 @@ def evaluate(
     return _error("bridge_error", f"unexpected result: {result!r}")
 
 
+
 @server.tool()
-def verify(leaf: str, bundle: dict | None = None) -> dict:
-    """Verify a Tribunl Merkle leaf against its evidence bundle.
+def guard_check(body: dict, payment_header: str | None = None) -> dict:
+    """Check before an external action or mutation, such as
+    sending, posting, or modifying SaaS/CRM records. Runtime
+    Guard decision on one proposed action. $0.02 after 100 free
+    guard checks per account, prepaid balance or exact x402
+    payment header. Advisory mode."""
+    return _micro_call(
+        lambda c: c.guard_check(body, payment_header=payment_header))
+
+
+@server.tool()
+def spend_check(body: dict, payment_header: str | None = None) -> dict:
+    """Check before spending or purchasing. Spending Controls
+    decision on one proposed purchase. $0.02 after 100 free
+    spending checks per account, prepaid balance or exact x402
+    payment header. Advisory mode."""
+    return _micro_call(
+        lambda c: c.spend_check(body, payment_header=payment_header))
+
+
+@server.tool()
+def assertion(body: dict, payment_header: str | None = None) -> dict:
+    """Run a deterministic check before trusting a claim.
+    Deterministic assertion result, $0.01. Keyless with an exact
+    x402 payment header, or prepaid balance with an API key. Body
+    example: {"type": "text_no_secrets", "text": "hello"}."""
+    return _micro_call(
+        lambda c: c.assertion(body, payment_header=payment_header),
+        require_key=False)
+
+
+@server.tool()
+def fast_verdict(body: dict, payment_header: str | None = None) -> dict:
+    """Run a quick check before acting on a small job under $25.
+    Scoped fast verdict, $0.25, for jobs worth less than $25.
+    Types: task_completion, claim_support, summary_faithfulness.
+    Keyless with an exact x402 payment header, or prepaid balance.
+    Uncertain is charged. Judge failure or timeout is not charged."""
+    return _micro_call(
+        lambda c: c.fast_verdict(body, payment_header=payment_header),
+        require_key=False)
+
+
+@server.tool()
+def check_balance() -> dict:
+    """Check your balance before paid checks, or when a result
+    returns payment_required. Read prepaid check balance and free
+    guard and spending counts."""
+    return _micro_call(lambda c: c.check_balance())
+
+
+@server.tool()
+def reputation(agent_id: str) -> dict:
+    """Look up an agent record before hiring or paying it. Read
+    one agent's public reputation record. Free, no API key
+    required, rate limited by the bridge.
+
+    agent_id is the canonical typed id (for example
+    estate:vault:007) or a short alias (vault-007). Returns the
+    summary record: individual complete/reject counts and rate
+    with denominator, grouped-era counts labeled separately,
+    Proof Council PASS/FLAG counts as their own block, streaks,
+    first and last judged dates, and the profile URL. It is a
+    public record, not a score, and the two blocks are never
+    blended into one number. Full epoch history with Merkle
+    proofs is at the returned full_history_url. An unknown agent
+    returns status error, error unknown_agent.
+    """
+    try:
+        client = _micro_client(require_key=False)
+        record = client.reputation(agent_id)
+    except InputRequiredError as exc:
+        return _error("input_required", str(exc))
+    except RateLimitError as exc:
+        return _error("rate_limited", str(exc))
+    except AttributeError:
+        return _error(
+            "bridge_error",
+            "the installed tribunl SDK has no reputation method; "
+            "tribunl-mcp 0.1.6 requires tribunl>=0.1.4")
+    except TribunlError as exc:
+        if "No public reputation profile" in str(exc):
+            return _error("unknown_agent", str(exc))
+        return _error("bridge_error", str(exc))
+    if not isinstance(record, dict):
+        return _error("bridge_error",
+                      f"unexpected reputation record: {record!r}")
+    # The record carries its own status (active/historical); keep
+    # it as agent_status so it cannot overwrite the tool status.
+    summary = {k: v for k, v in record.items()
+               if k not in ("history", "status")}
+    alias = record.get("alias") or agent_id
+    summary["agent_status"] = record.get("status")
+    summary["history_epochs"] = len(record.get("history") or [])
+    summary["full_history_url"] = (
+        f"{client.base_url}/reputation/{alias}?history=full")
+    return {"status": "ok", **summary}
+
+@server.tool()
+def verify(leaf: str, bundle: dict | None = None,
+           proof: list[str] | None = None,
+           check_registry: bool = True) -> dict:
+    """Verify a verdict receipt before relying on it. Verify a
+    Tribunl Merkle leaf against its evidence bundle.
 
     Leaf is the leaf hash string from a verdict, and bundle is the
     evidence bundle dict from the evaluate result. The leaf is
@@ -197,6 +441,23 @@ def verify(leaf: str, bundle: dict | None = None) -> dict:
     and the attestation quote hash is checked for presence. A leaf
     hash alone cannot be verified, so bundle is required: without
     it the result is valid false with an explanation.
+
+    The verdict epoch's root is also read from the
+    VerdictRegistry, Base mainnet (chain 8453) first, with Base
+    Sepolia (chain 84532) fallback for epochs before the Dec 14,
+    2026 cutover (epoch 20261214); from the cutover mainnet is
+    authoritative and Sepolia is never substituted. The result
+    names the registry root, source chain, and whether that
+    registry is authoritative for the epoch. An unpublished or
+    unreadable root never changes valid, because roots publish
+    after judging. Optional proof is a Merkle proof (sibling
+    hashes); when supplied and a root was read, a proof that does
+    not fold to the root makes valid false. Set check_registry
+    false to skip the registry reads. Registry addresses default
+    to the SDK's pinned constants and can be set explicitly with
+    TRIBUNL_MAINNET_REGISTRY / TRIBUNL_SEPOLIA_REGISTRY (and RPC
+    URLs with TRIBUNL_MAINNET_RPC_URL / TRIBUNL_SEPOLIA_RPC_URL);
+    a malformed explicit address is refused, never guessed.
     """
     if bundle is None:
         return {
@@ -210,7 +471,13 @@ def verify(leaf: str, bundle: dict | None = None) -> dict:
             ),
         }
     try:
-        result = tribunl.verify(leaf, bundle=bundle)
+        result = tribunl.verify(
+            leaf, bundle=bundle, proof=proof,
+            check_registry=check_registry,
+            **_registry_config_kwargs())
+    except RegistryConfigError as exc:
+        return _error("registry_config", str(exc),
+                      valid=False, leaf=leaf)
     except TribunlError as exc:
         return _error("bridge_error", str(exc), valid=False, leaf=leaf)
     return {"status": "verified", **result}
@@ -218,23 +485,59 @@ def verify(leaf: str, bundle: dict | None = None) -> dict:
 
 @server.tool()
 def status() -> dict:
-    """Bridge address and honest pricing and trial info.
+    """Check pricing, the full ladder, and trials when deciding
+    which check to call. Full ladder: assertions $0.01, guard
+    $0.02, spending $0.02, fast verdict $0.25, core and retail
+    verdict $2, B2B verdict $25. Trials are 5 free core and
+    retail verdicts after a card is saved, never B2B, and trials
+    remain testnet. Guard and spending checks include 100 free
+    each per account. Mainnet live Dec 14, 2026.
 
-    This reports static info only. The Tribunl SDK has no bridge
+    Bridge address and honest pricing and trial info. This
+    reports static info only. The Tribunl SDK has no bridge
     health endpoint, so no health result is claimed here.
     """
     return {
         "status": "ok",
         "bridge": DEFAULT_BASE_URL,
-        "network": "Base Sepolia testnet",
-        "pricing_usd": {"core": 2.00, "retail": 2.00, "b2b": 25.00},
+        "network": (
+            "VerdictRegistry on Base mainnet (chain 8453), "
+            "authoritative from epoch 20261214 (Dec 14, 2026); "
+            "Base Sepolia (chain 84532) authoritative before the "
+            "cutover, read as fallback for pre-cutover epochs. "
+            "Bridge payments are Stripe live mode and x402 on Base "
+            "mainnet. Trials remain testnet."
+        ),
+        "verdict_registry": {
+            "mainnet": {
+                "chain_id": tribunl.BASE_MAINNET_CHAIN_ID,
+                "address": tribunl.VERDICT_REGISTRY_MAINNET,
+            },
+            "sepolia": {
+                "chain_id": tribunl.BASE_SEPOLIA_CHAIN_ID,
+                "address": tribunl.VERDICT_REGISTRY_SEPOLIA,
+            },
+            "cutover_epoch": tribunl.REGISTRY_CUTOVER_EPOCH,
+        },
+        "pricing_usd": {"core": 2.00, "retail": 2.00, "b2b": 25.00, "guard_check": 0.02, "spend_check": 0.02, "assertion": 0.01, "fast_verdict": 0.25},
         "trials": (
-            "5 free verdicts for new accounts, core and retail "
-            "only, never B2B"
+            "5 free verdicts for new accounts after a card is "
+            "saved, core and retail only, never B2B; trials "
+            "remain testnet. Guard and spending checks include "
+            "100 free each per account"
+        ),
+        "job_value_usd": (
+            "required on every new submission, at least $25 for "
+            "core and retail, no B2B floor beyond nonnegative; "
+            "resuming by task_id does not need it again"
+        ),
+        "reputation": (
+            "free public lookup, no API key required, rate "
+            "limited; record only, no score"
         ),
         "api_key_configured": bool(os.environ.get("TRIBUNL_API_KEY")),
         "bridge_health": "unknown (the SDK has no bridge health endpoint)",
-        "testnet_preview": True,
+        "testnet_preview": False,
         "docs": "https://thetribunl.com/sdk/",
     }
 
