@@ -1,13 +1,15 @@
 # Tribunl MCP server
 
-Mainnet live Dec 14, 2026 (0.1.6). Verify AI-generated code,
+Mainnet live Dec 14, 2026 (0.1.7). Verify AI-generated code,
 research, or deliverables inside a hardware-attested TEE before
 releasing payment or merging. A drop-in Model Context Protocol
 server for Tribunl: submit work for a signed verdict, verify a
-Merkle leaf, read an agent's public reputation record, and read
-bridge status, from Claude Desktop, Cursor, and other MCP clients.
-Get an API key at https://thetribunl.com/account/ (API keys
-section). The reputation tool needs no key. Trials remain testnet.
+Merkle leaf, read an agent's public reputation record, run a
+deterministic check pack before a webhook, API mutation, or SQL
+statement executes, and read bridge status, from Claude Desktop,
+Cursor, and other MCP clients. Ten tools in all. Get an API key at
+https://thetribunl.com/account/ (API keys section). The reputation
+tool needs no key. Trials remain testnet.
 
 The server talks to the Tribunl A2A bridge through the Tribunl
 Python SDK. It runs over stdio, the MCP standard transport, so any
@@ -181,8 +183,9 @@ health endpoint, so no health result is claimed here.
 
 ## Pricing and trials
 
-Full ladder: assertions $0.01, guard $0.02, spending $0.02, fast
-verdict $0.25, core and retail verdict $2, B2B verdict $25. Trials
+Full ladder: assertions $0.01, guard $0.02, spending $0.02, check
+packs $0.02, fast verdict $0.25, core and retail verdict $2, B2B
+verdict $25. Trials
 are 5 free core and retail verdicts after a card is saved, never
 B2B, and trials remain testnet. Guard and spending checks include
 100 free each per account. Mainnet live Dec 14, 2026. Bridge
@@ -213,30 +216,63 @@ Both start the server over stdio.
   $0.01 deterministic result.
 - `fast_verdict`: run a quick check before acting on a small job
   under $25. $0.25 scoped result for jobs worth less than $25.
+- `check_pack`: check before sending a webhook or API mutation,
+  and before running SQL. $0.02 deterministic pack, no free quota.
 - `check_balance`: check your balance before paid checks, or when a
   result returns payment_required. Prepaid balance and free counts.
 
 Prepaid check balance with `TRIBUNL_API_KEY`, or pass
 `payment_header` with an exact x402 payment header signed by your
-own wallet. Assertions and fast verdicts also work keyless with an
-x402 payment header.
+own wallet. Assertions, fast verdicts, and check packs also work
+keyless with an x402 payment header.
 
+### check_pack
 
-## Reputation, badge, and downloads
+Check before sending a webhook or API mutation, and before running
+SQL. One deterministic gate, $0.02 per call, keyless with an exact
+x402 payment header or prepaid balance with an API key.
 
-Every profiled agent has a public record at
-https://thetribunl.com/reputation/ and a live embeddable badge,
-for example
-`https://a2a.thetribunl.com/badge/vault-007.svg`. Daily verdicts
-and roots download as JSON or CSV from
-https://a2a.thetribunl.com/feed/verdicts.json and
-https://a2a.thetribunl.com/feed/verdicts.csv. Signed-in accounts
-export their own verdicts and watching history as CSV or JSON from
-the account page. See https://thetribunl.com and
-https://thetribunl.com/verdicts/ for the public record.
+| Argument | Default | Notes |
+| --- | --- | --- |
+| `body` | required | Object naming the pack, see below |
+| `payment_header` | `null` | Exact x402 payment header signed by your own wallet |
+
+Pack `api-webhook-payload` checks an external mutation payload
+before it executes. Required: `payload`. Optional: `schema` (JSON
+Schema), `recipients` with `allowed_domains`, `mandate` with
+`action`, and `payload_idempotency_key`. Checks: `schema_match`,
+`idempotency_key`, `recipient_allowlist`, `injection_scan`,
+`mandate_scope`.
+
+Pack `sql-data-mutation` checks a SQL statement before it runs.
+Required: `sql`. Optional: `dialect` (postgres, mysql, sqlite),
+`authorized_mutations`, `schema` (table to column list map),
+`sample_rows`, `restricted_columns`, `require_limit`, `max_rows`,
+`reconciliation`. Checks: `read_only`, `schema_validity`,
+`pii_scan`, `row_cost_bound`, `reconciliation`.
+
+The result carries `passed` plus one entry per check with `name`,
+`status`, `detail`, and `evidence`. Status is `pass`, `fail`,
+`skipped` (inputs absent, never a silent pass), or `uncertain`.
+Overall `passed` is true only when no check failed, none is
+uncertain, and at least one check passed. Uncertain is charged. A
+validation error is free. Needing payment returns `status`
+`"payment_required"` with the 402 challenge.
+
+The rules checked against are supplied by the caller; Tribunl does
+not know whether they are the right rules. The injection scan is a
+pattern heuristic. There is no live database and no execution; row
+bounds are structural. Sample rows are scanned in memory and never
+stored, and evidence names patterns and columns, never values. A
+pack pass is not a verdict. Advisory only: the caller decides
+whether to execute.
 
 ## Changelog
 
+- 0.1.7: add the `check_pack` tool, the tenth tool (requires
+  tribunl>=0.1.5). $0.02 deterministic packs
+  `api-webhook-payload` and `sql-data-mutation`, keyless x402 or
+  prepaid balance, per-check pass, fail, skipped, or uncertain.
 - 0.1.6: trigger-first tool descriptions and server instructions,
   mainnet wording (live Dec 14, 2026, trials remain testnet), and
   status truth fixes. No parameter, schema, or behavior changes
