@@ -24,8 +24,16 @@ from unittest.mock import patch
 
 STAGING = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(STAGING))
+# tribunl-mcp 0.1.6 requires tribunl>=0.1.4 (reputation lookup;
+# mainnet-first registry verify). Until that SDK is published and installed,
+# run against the SDK staging source when it is present, so the
+# tests exercise the exact pairing that will ship.
+SDK_STAGING = (Path(__file__).resolve().parents[3]
+               / "sdk-v1" / "staging" / "python")
+if (SDK_STAGING / "tribunl.py").exists():
+    sys.path.insert(0, str(SDK_STAGING))
 
-from tribunl_mcp.server import evaluate, status, verify  # noqa: E402
+from tribunl_mcp.server import evaluate, reputation, status, verify  # noqa: E402
 
 import tribunl  # noqa: E402
 
@@ -175,7 +183,8 @@ class EvaluateTests(ToolTestCase):
         ])
         result = evaluate("Check this.", "The deliverable.",
                           sources=[{"id": "S1",
-                                    "url": "https://example.com"}])
+                                    "url": "https://example.com"}],
+                          job_value_usd=100)
         self.assertEqual(result["status"], "verdict")
         self.assertEqual(result["verdict"], "complete")
         self.assertEqual(result["task_id"], "task-1")
@@ -199,6 +208,7 @@ class EvaluateTests(ToolTestCase):
                          "test-key-123")
         data = self.body_of(mock, 0)["params"]["message"]["parts"][1]["data"]
         self.assertEqual(data["jobType"], "research")
+        self.assertEqual(data["jobValueUsd"], 100)
 
     def test_evaluate_reject_is_a_returned_verdict(self):
         bundle = dict(self.bundle)
@@ -216,7 +226,7 @@ class EvaluateTests(ToolTestCase):
                           "result": {"task": {"id": "task-1"}}}),
             FakeResponse(completed_task(bundle, leaf)),
         ])
-        result = evaluate("B.", "D.")
+        result = evaluate("B.", "D.", job_value_usd=100)
         self.assertEqual(result["status"], "verdict")
         self.assertEqual(result["verdict"], "reject")
         self.assertEqual(result["leaf"], leaf)
@@ -231,7 +241,8 @@ class EvaluateTests(ToolTestCase):
                               "result": {"task": {"id": "task-1"}}}),
                 FakeResponse(completed_task(self.bundle, self.leaf)),
             ])
-            result = evaluate("B.", "D.", rubric=rubric)
+            result = evaluate("B.", "D.", rubric=rubric,
+                              job_value_usd=100)
             self.assertEqual(result["status"], "verdict")
             data = self.body_of(mock, 0)["params"]["message"]["parts"][1]["data"]
             self.assertEqual(data["jobType"], rubric)
@@ -246,7 +257,7 @@ class EvaluateTests(ToolTestCase):
 
     def test_evaluate_brief_over_cap(self):
         mock = self.mock_urlopen([])
-        result = evaluate("x" * 8001, "D.")
+        result = evaluate("x" * 8001, "D.", job_value_usd=100)
         self.assertEqual(result["status"], "error")
         self.assertEqual(result["error"], "input_required")
         self.assertIn("brief", result["message"])
@@ -256,7 +267,8 @@ class EvaluateTests(ToolTestCase):
     def test_evaluate_too_many_sources(self):
         mock = self.mock_urlopen([])
         sources = [{"id": f"S{i}", "text": "t"} for i in range(21)]
-        result = evaluate("B.", "D.", sources=sources)
+        result = evaluate("B.", "D.", sources=sources,
+                          job_value_usd=100)
         self.assertEqual(result["status"], "error")
         self.assertEqual(result["error"], "input_required")
         self.assertIn("sources", result["message"])
@@ -273,7 +285,7 @@ class EvaluateTests(ToolTestCase):
                 " Judging starts automatically once payment is "
                 "confirmed. Your task id is task-1.")),
         ])
-        result = evaluate("B.", "D.")
+        result = evaluate("B.", "D.", job_value_usd=100)
         self.assertEqual(result["status"], "payment_required")
         self.assertEqual(result["task_id"], "task-1")
         self.assertEqual(result["price"], "$2.00")
@@ -286,7 +298,7 @@ class EvaluateTests(ToolTestCase):
             HTTPError("https://a2a.thetribunl.com/", 429,
                       "Too Many Requests", {}, None),
         ])
-        result = evaluate("B.", "D.")
+        result = evaluate("B.", "D.", job_value_usd=100)
         self.assertEqual(result["status"], "error")
         self.assertEqual(result["error"], "rate_limited")
         self.assertEqual(mock.call_count, 1)
@@ -294,11 +306,36 @@ class EvaluateTests(ToolTestCase):
     def test_evaluate_missing_key(self):
         mock = self.mock_urlopen([])
         with patch.dict("os.environ", {}, clear=True):
-            result = evaluate("B.", "D.")
+            result = evaluate("B.", "D.", job_value_usd=100)
         self.assertEqual(result["status"], "error")
         self.assertEqual(result["error"], "authentication")
         self.assertIn("TRIBUNL_API_KEY", result["message"])
         self.assertIn("thetribunl.com", result["message"])
+        self.assertEqual(mock.call_count, 0)
+
+    def test_evaluate_job_value_required(self):
+        mock = self.mock_urlopen([])
+        result = evaluate("B.", "D.")
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["error"], "input_required")
+        self.assertIn("job_value_usd is required", result["message"])
+        self.assertIn("minimum $25", result["message"])
+        self.assertEqual(mock.call_count, 0)
+
+    def test_evaluate_job_value_required_for_b2b(self):
+        mock = self.mock_urlopen([])
+        result = evaluate("B.", "D.", rubric="b2b")
+        self.assertEqual(result["error"], "input_required")
+        self.assertIn("job_value_usd is required", result["message"])
+        self.assertNotIn("minimum $25", result["message"])
+        self.assertEqual(mock.call_count, 0)
+
+    def test_evaluate_job_value_below_floor(self):
+        mock = self.mock_urlopen([])
+        result = evaluate("B.", "D.", rubric="retail",
+                          job_value_usd=24.99)
+        self.assertEqual(result["error"], "input_required")
+        self.assertIn("below the $25 minimum", result["message"])
         self.assertEqual(mock.call_count, 0)
 
     def test_evaluate_task_id_resumes_polling(self):
@@ -326,7 +363,7 @@ class EvaluateTests(ToolTestCase):
                 "CVM; no verdict was produced. Last error: timeout. "
                 "The $2.00 payment was refunded (refund re_1).")),
         ])
-        result = evaluate("B.", "D.")
+        result = evaluate("B.", "D.", job_value_usd=100)
         self.assertEqual(result["status"], "error")
         self.assertEqual(result["error"], "judging_failed")
         self.assertIn("Judging failed after 3 attempts",
@@ -386,6 +423,175 @@ class VerifyTests(ToolTestCase):
         self.assertIsInstance(result["job_id"], int)
 
 
+
+MAINNET_ROOT = "0x" + "aa" * 32
+SEPOLIA_ROOT = "0x" + "bb" * 32
+ZERO_ROOT = "0x" + "00" * 32
+
+
+class FakeRpc:
+    """tribunl.urlopen stand-in routing registry RPC by URL."""
+
+    def __init__(self, mainnet_root=ZERO_ROOT,
+                 sepolia_root=ZERO_ROOT, mainnet_error=False):
+        self.roots = {tribunl.DEFAULT_MAINNET_RPC_URL: mainnet_root,
+                      tribunl.DEFAULT_SEPOLIA_RPC_URL: sepolia_root}
+        self.chains = {tribunl.DEFAULT_MAINNET_RPC_URL: 8453,
+                       tribunl.DEFAULT_SEPOLIA_RPC_URL: 84532}
+        self.mainnet_error = mainnet_error
+        self.calls = []
+
+    def __call__(self, request, timeout=None):
+        url = request.full_url
+        if url not in self.roots:
+            raise Exception("no feed in fake rpc")
+        body = json.loads(request.data.decode())
+        self.calls.append((url, body))
+        if self.mainnet_error and url == tribunl.DEFAULT_MAINNET_RPC_URL:
+            raise Exception("rpc down")
+        if body["method"] == "eth_chainId":
+            return FakeResponse(
+                {"jsonrpc": "2.0", "id": 1,
+                 "result": hex(self.chains[url])})
+        return FakeResponse(
+            {"jsonrpc": "2.0", "id": 1, "result": self.roots[url]})
+
+    def urls(self):
+        return [url for url, _ in self.calls]
+
+
+class RegistryVerifyTests(ToolTestCase):
+    def bundle_on(self, judged_at):
+        bundle = dict(self.bundle, judgedAt=judged_at)
+        leaf = "0x" + tribunl.leaf_for_bundle(bundle).hex()
+        return bundle, leaf
+
+    def test_versions_are_the_staged_pairing(self):
+        import tribunl_mcp
+        self.assertEqual(tribunl.__version__, "0.1.4")
+        self.assertEqual(tribunl_mcp.__version__, "0.1.6")
+
+    def test_verify_post_cutover_mainnet_first(self):
+        bundle, leaf = self.bundle_on("2026-12-14T08:00:00Z")
+        rpc = FakeRpc(mainnet_root=MAINNET_ROOT,
+                      sepolia_root=SEPOLIA_ROOT)
+        with patch("tribunl.urlopen", side_effect=rpc):
+            result = verify(leaf, bundle=bundle)
+        self.assertEqual(result["status"], "verified")
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["registry_root"], MAINNET_ROOT)
+        self.assertEqual(result["registry_source"], "mainnet")
+        self.assertEqual(result["registry_chain_id"], 8453)
+        self.assertTrue(result["registry_authoritative"])
+        self.assertNotIn(tribunl.DEFAULT_SEPOLIA_RPC_URL, rpc.urls())
+
+    def test_verify_pre_cutover_sepolia_fallback(self):
+        rpc = FakeRpc(mainnet_root=ZERO_ROOT,
+                      sepolia_root=SEPOLIA_ROOT)
+        with patch("tribunl.urlopen", side_effect=rpc):
+            result = verify(self.leaf, bundle=self.bundle)
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["registry_root"], SEPOLIA_ROOT)
+        self.assertEqual(result["registry_source"], "sepolia")
+        self.assertEqual(result["registry_chain_id"], 84532)
+        self.assertTrue(result["registry_authoritative"])
+        self.assertEqual(rpc.urls()[0],
+                         tribunl.DEFAULT_MAINNET_RPC_URL)
+
+    def test_verify_bad_env_registry_refused(self):
+        rpc = FakeRpc()
+        with patch.dict("os.environ",
+                        {"TRIBUNL_MAINNET_REGISTRY": "0x1234"}):
+            with patch("tribunl.urlopen", side_effect=rpc):
+                result = verify(self.leaf, bundle=self.bundle)
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["error"], "registry_config")
+        self.assertFalse(result["valid"])
+        self.assertIn("refusing to guess", result["message"])
+        self.assertEqual(rpc.calls, [])
+
+    def test_verify_check_registry_false(self):
+        rpc = FakeRpc(mainnet_root=MAINNET_ROOT)
+        with patch("tribunl.urlopen", side_effect=rpc):
+            result = verify(self.leaf, bundle=self.bundle,
+                            check_registry=False)
+        self.assertTrue(result["valid"])
+        self.assertIsNone(result["registry_root"])
+        self.assertEqual(rpc.calls, [])
+
+
+class ReputationTests(ToolTestCase):
+    RECORD = {
+        "agentId": "estate:vault:007",
+        "alias": "vault-007",
+        "name": "Vault 007, Liquidation Keeper",
+        "status": "active",
+        "verdicts": {"individual": {"judged": 5, "complete": 3,
+                                     "reject": 2,
+                                     "completeRate": 0.6},
+                      "grouped": {"epochs": 18, "complete": 17,
+                                   "reject": 1}},
+        "proofCouncil": {"reviewed": 14, "pass": 9, "flag": 5,
+                          "passRate": 0.6429},
+        "badge": {"profileUrl":
+                  "https://thetribunl.com/reputation/vault-007/"},
+        "history": [{"epoch": "2026-12-13", "verdict": "complete"}],
+    }
+
+    def test_reputation_summary_keyless(self):
+        mock = self.mock_urlopen([FakeResponse(self.RECORD)])
+        with patch.dict("os.environ", {}, clear=True):
+            result = reputation("vault-007")
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["agent_status"], "active")
+        self.assertEqual(result["agentId"], "estate:vault:007")
+        self.assertEqual(
+            result["verdicts"]["individual"],
+            {"judged": 5, "complete": 3, "reject": 2,
+             "completeRate": 0.6})
+        self.assertEqual(result["proofCouncil"]["pass"], 9)
+        self.assertEqual(result["proofCouncil"]["flag"], 5)
+        self.assertNotIn("history", result)
+        self.assertEqual(result["history_epochs"], 1)
+        self.assertEqual(
+            result["full_history_url"],
+            "https://a2a.thetribunl.com/reputation/vault-007"
+            "?history=full")
+        request = self.request_of(mock)
+        self.assertEqual(request.get_method(), "GET")
+        self.assertIsNone(request.get_header("X-api-key"))
+
+    def test_reputation_canonical_id(self):
+        mock = self.mock_urlopen([FakeResponse(self.RECORD)])
+        result = reputation("estate:vault:007")
+        self.assertEqual(result["status"], "ok")
+        self.assertTrue(self.request_of(mock).full_url.endswith(
+            "/reputation/estate%3Avault%3A007"))
+
+    def test_reputation_unknown_agent(self):
+        import io
+        from urllib.error import HTTPError
+        body = json.dumps({
+            "error": "unknown_agent",
+            "message": "No public reputation profile for "
+                       "'vault-999'. List public profiles at "
+                       "/reputation."}).encode()
+        err = HTTPError(
+            "https://a2a.thetribunl.com/reputation/vault-999",
+            404, "Not Found", {}, io.BytesIO(body))
+        self.mock_urlopen([err])
+        result = reputation("vault-999")
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["error"], "unknown_agent")
+
+    def test_reputation_empty_id_no_network(self):
+        mock = self.mock_urlopen([])
+        result = reputation("  ")
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["error"], "input_required")
+        self.assertEqual(mock.call_count, 0)
+
+
 class StatusTests(ToolTestCase):
     def test_status_static_info_no_network(self):
         mock = self.mock_urlopen([])
@@ -393,13 +599,30 @@ class StatusTests(ToolTestCase):
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["bridge"],
                          "https://a2a.thetribunl.com")
-        self.assertEqual(result["network"], "Base Sepolia testnet")
+        self.assertIn("Base mainnet (chain 8453)",
+                      result["network"])
+        self.assertIn("20261214", result["network"])
+        self.assertEqual(
+            result["verdict_registry"],
+            {"mainnet": {"chain_id": 8453,
+                         "address": tribunl.VERDICT_REGISTRY_MAINNET},
+             "sepolia": {"chain_id": 84532,
+                         "address": tribunl.VERDICT_REGISTRY_SEPOLIA},
+             "cutover_epoch": 20261214})
         self.assertEqual(result["pricing_usd"],
-                         {"core": 2.00, "retail": 2.00, "b2b": 25.00})
+                         {"core": 2.00, "retail": 2.00, "b2b": 25.00,
+                          "guard_check": 0.02, "spend_check": 0.02,
+                          "assertion": 0.01, "fast_verdict": 0.25})
         self.assertIn("5 free verdicts", result["trials"])
+        self.assertIn("after a card is saved", result["trials"])
         self.assertIn("never B2B", result["trials"])
+        self.assertIn("trials remain testnet", result["trials"])
+        self.assertIn("100 free each", result["trials"])
+        self.assertIn("Stripe live mode", result["network"])
+        self.assertIn("x402 on Base mainnet", result["network"])
+        self.assertNotIn("Stripe test mode", result["network"])
         self.assertTrue(result["api_key_configured"])
-        self.assertTrue(result["testnet_preview"])
+        self.assertFalse(result["testnet_preview"])
         self.assertEqual(mock.call_count, 0)
 
     def test_status_reports_key_missing(self):
@@ -437,7 +660,19 @@ class StdioSmokeTests(unittest.TestCase):
                             "result": {"task": {"id": "task-1"}}})
 
             def do_GET(self):
-                if self.path == "/tasks/task-1":
+                if self.path == "/reputation/vault-007":
+                    self._send({
+                        "agentId": "estate:vault:007",
+                        "alias": "vault-007",
+                        "verdicts": {"individual": {
+                            "judged": 5, "complete": 3, "reject": 2,
+                            "completeRate": 0.6}},
+                        "proofCouncil": {"reviewed": 14, "pass": 9,
+                                          "flag": 5,
+                                          "passRate": 0.6429},
+                        "history": [{"epoch": "2026-12-13"}],
+                    })
+                elif self.path == "/tasks/task-1":
                     self._send(completed_task(
                         StdioSmokeTests.bundle,
                         StdioSmokeTests.leaf))
@@ -460,7 +695,10 @@ class StdioSmokeTests(unittest.TestCase):
         env = dict(os.environ)
         env["TRIBUNL_API_KEY"] = "test-key-123"
         env["TRIBUNL_API_URL"] = f"http://127.0.0.1:{self.port}"
-        env["PYTHONPATH"] = str(STAGING)
+        pythonpath = [str(STAGING)]
+        if (SDK_STAGING / "tribunl.py").exists():
+            pythonpath.insert(0, str(SDK_STAGING))
+        env["PYTHONPATH"] = os.pathsep.join(pythonpath)
         venv_python = STAGING / ".venv" / "bin" / "python"
         proc = subprocess.Popen(
             [str(venv_python), "-m", "tribunl_mcp"],
@@ -512,7 +750,21 @@ class StdioSmokeTests(unittest.TestCase):
                           "method": "tools/list"})
         listed = self._read(proc)
         names = sorted(t["name"] for t in listed["result"]["tools"])
-        self.assertEqual(names, ["evaluate", "status", "verify"])
+        self.assertEqual(names, ["assertion", "check_balance", "evaluate", "fast_verdict", "guard_check", "reputation", "spend_check", "status", "verify"])
+        evaluate_tool = next(
+            t for t in listed["result"]["tools"]
+            if t["name"] == "evaluate")
+        self.assertIn(
+            "job_value_usd",
+            evaluate_tool["inputSchema"]["properties"])
+        verify_tool = next(
+            t for t in listed["result"]["tools"]
+            if t["name"] == "verify")
+        self.assertIn(
+            "proof", verify_tool["inputSchema"]["properties"])
+        self.assertIn(
+            "check_registry",
+            verify_tool["inputSchema"]["properties"])
         self._send(proc, {"jsonrpc": "2.0", "id": 3,
                           "method": "tools/call",
                           "params": {"name": "evaluate",
@@ -520,7 +772,8 @@ class StdioSmokeTests(unittest.TestCase):
                                          "brief": "Check this.",
                                          "deliverable": "The work.",
                                          "sources": [{"id": "S1",
-                                                      "url": "https://example.com"}]}}})
+                                                      "url": "https://example.com"}],
+                                         "job_value_usd": 100}}})
         called = self._read(proc)
         self.assertFalse(called["result"]["isError"])
         text = called["result"]["content"][0]["text"]
@@ -530,6 +783,20 @@ class StdioSmokeTests(unittest.TestCase):
         self.assertEqual(result["leaf"], self.leaf)
         self.assertEqual(result["task_id"], "task-1")
         self.assertEqual(len(result["checks"]), 5)
+        self._send(proc, {"jsonrpc": "2.0", "id": 4,
+                          "method": "tools/call",
+                          "params": {"name": "reputation",
+                                     "arguments": {
+                                         "agent_id": "vault-007"}}})
+        called = self._read(proc)
+        self.assertFalse(called["result"]["isError"])
+        result = json.loads(called["result"]["content"][0]["text"])
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(
+            result["verdicts"]["individual"]["complete"], 3)
+        self.assertEqual(result["proofCouncil"]["pass"], 9)
+        self.assertNotIn("history", result)
+        self.assertEqual(result["history_epochs"], 1)
         proc.stdin.close()
         proc.wait(timeout=10)
         self.assertEqual(proc.returncode, 0)
