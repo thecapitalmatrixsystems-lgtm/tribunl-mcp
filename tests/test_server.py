@@ -24,7 +24,8 @@ from unittest.mock import patch
 
 STAGING = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(STAGING))
-# tribunl-mcp 0.1.6 requires tribunl>=0.1.4 (reputation lookup;
+# tribunl-mcp 0.1.7 requires tribunl>=0.1.5 (check packs,
+# reputation lookup;
 # mainnet-first registry verify). Until that SDK is published and installed,
 # run against the SDK staging source when it is present, so the
 # tests exercise the exact pairing that will ship.
@@ -33,7 +34,7 @@ SDK_STAGING = (Path(__file__).resolve().parents[3]
 if (SDK_STAGING / "tribunl.py").exists():
     sys.path.insert(0, str(SDK_STAGING))
 
-from tribunl_mcp.server import evaluate, reputation, status, verify  # noqa: E402
+from tribunl_mcp.server import check_pack, evaluate, reputation, status, verify  # noqa: E402
 
 import tribunl  # noqa: E402
 
@@ -468,8 +469,8 @@ class RegistryVerifyTests(ToolTestCase):
 
     def test_versions_are_the_staged_pairing(self):
         import tribunl_mcp
-        self.assertEqual(tribunl.__version__, "0.1.4")
-        self.assertEqual(tribunl_mcp.__version__, "0.1.6")
+        self.assertEqual(tribunl.__version__, "0.1.5")
+        self.assertEqual(tribunl_mcp.__version__, "0.1.7")
 
     def test_verify_post_cutover_mainnet_first(self):
         bundle, leaf = self.bundle_on("2026-12-14T08:00:00Z")
@@ -592,6 +593,75 @@ class ReputationTests(ToolTestCase):
         self.assertEqual(mock.call_count, 0)
 
 
+class CheckPackTests(ToolTestCase):
+    RESULT = {
+        "pack_id": "9f2c", "pack": "sql-data-mutation",
+        "passed": True,
+        "checks": [
+            {"name": "read_only", "status": "pass",
+             "detail": "SELECT", "evidence": {}},
+            {"name": "pii_scan", "status": "skipped",
+             "detail": "no sample rows", "evidence": {}},
+        ],
+        "request_hash": "aa", "receipt_hash": "bb",
+        "price_cents": 2,
+        "billing": {"funding": "x402", "price_cents": 2},
+    }
+
+    def test_check_pack_keyless_x402(self):
+        mock = self.mock_urlopen([FakeResponse(self.RESULT)])
+        with patch.dict("os.environ", {}, clear=True):
+            result = check_pack(
+                {"pack": "sql-data-mutation",
+                 "sql": "SELECT region FROM orders LIMIT 100"},
+                payment_header="signed-x402")
+        self.assertEqual(result["status"], "ok")
+        self.assertTrue(result["passed"])
+        self.assertEqual(
+            [c["status"] for c in result["checks"]],
+            ["pass", "skipped"])
+        request = self.request_of(mock)
+        self.assertEqual(request.get_method(), "POST")
+        self.assertTrue(
+            request.full_url.endswith("/checks/pack"))
+        self.assertIsNone(request.get_header("X-api-key"))
+        self.assertEqual(request.get_header("Payment-signature"),
+                         "signed-x402")
+
+    def test_check_pack_prepaid_key(self):
+        mock = self.mock_urlopen([FakeResponse(self.RESULT)])
+        result = check_pack(
+            {"pack": "api-webhook-payload",
+             "payload": {"amount": 4200}})
+        self.assertEqual(result["status"], "ok")
+        self.assertIsNotNone(
+            self.request_of(mock).get_header("X-api-key"))
+
+    def test_check_pack_bad_pack_no_network(self):
+        mock = self.mock_urlopen([])
+        result = check_pack({"pack": "nope", "payload": {}})
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["error"], "input_required")
+        self.assertEqual(mock.call_count, 0)
+
+    def test_check_pack_payment_required(self):
+        import io
+        from urllib.error import HTTPError
+        challenge = {"message": "payment required",
+                     "price_cents": 2}
+        err = HTTPError(
+            "https://a2a.thetribunl.com/checks/pack", 402,
+            "Payment Required", {},
+            io.BytesIO(json.dumps(challenge).encode()))
+        self.mock_urlopen([err])
+        with patch.dict("os.environ", {}, clear=True):
+            result = check_pack(
+                {"pack": "sql-data-mutation",
+                 "sql": "SELECT 1 LIMIT 1"})
+        self.assertEqual(result["status"], "payment_required")
+        self.assertEqual(result["price_cents"], 2)
+
+
 class StatusTests(ToolTestCase):
     def test_status_static_info_no_network(self):
         mock = self.mock_urlopen([])
@@ -612,7 +682,10 @@ class StatusTests(ToolTestCase):
         self.assertEqual(result["pricing_usd"],
                          {"core": 2.00, "retail": 2.00, "b2b": 25.00,
                           "guard_check": 0.02, "spend_check": 0.02,
-                          "assertion": 0.01, "fast_verdict": 0.25})
+                          "assertion": 0.01, "fast_verdict": 0.25,
+                          "check_pack": 0.02})
+        self.assertIn("api-webhook-payload", result["check_pack"])
+        self.assertIn("sql-data-mutation", result["check_pack"])
         self.assertIn("5 free verdicts", result["trials"])
         self.assertIn("after a card is saved", result["trials"])
         self.assertIn("never B2B", result["trials"])
@@ -656,8 +729,21 @@ class StdioSmokeTests(unittest.TestCase):
             def do_POST(self):
                 length = int(self.headers.get("Content-Length", 0))
                 self.rfile.read(length)
-                self._send({"jsonrpc": "2.0", "id": "x",
-                            "result": {"task": {"id": "task-1"}}})
+                if self.path == "/checks/pack":
+                    self._send({
+                        "pack_id": "9f2c",
+                        "pack": "sql-data-mutation",
+                        "passed": True,
+                        "checks": [{"name": "read_only",
+                                    "status": "pass",
+                                    "detail": "SELECT",
+                                    "evidence": {}}],
+                        "price_cents": 2,
+                        "billing": {"funding": "prepaid",
+                                    "price_cents": 2}})
+                else:
+                    self._send({"jsonrpc": "2.0", "id": "x",
+                                "result": {"task": {"id": "task-1"}}})
 
             def do_GET(self):
                 if self.path == "/reputation/vault-007":
@@ -750,7 +836,16 @@ class StdioSmokeTests(unittest.TestCase):
                           "method": "tools/list"})
         listed = self._read(proc)
         names = sorted(t["name"] for t in listed["result"]["tools"])
-        self.assertEqual(names, ["assertion", "check_balance", "evaluate", "fast_verdict", "guard_check", "reputation", "spend_check", "status", "verify"])
+        self.assertEqual(names, ["assertion", "check_balance", "check_pack", "evaluate", "fast_verdict", "guard_check", "reputation", "spend_check", "status", "verify"])
+        self.assertEqual(len(names), 10)
+        check_pack_tool = next(
+            t for t in listed["result"]["tools"]
+            if t["name"] == "check_pack")
+        self.assertIn("before sending a webhook",
+                      check_pack_tool["description"])
+        self.assertIn("before running SQL",
+                      check_pack_tool["description"])
+        self.assertIn("$0.02", check_pack_tool["description"])
         evaluate_tool = next(
             t for t in listed["result"]["tools"]
             if t["name"] == "evaluate")
@@ -797,6 +892,19 @@ class StdioSmokeTests(unittest.TestCase):
         self.assertEqual(result["proofCouncil"]["pass"], 9)
         self.assertNotIn("history", result)
         self.assertEqual(result["history_epochs"], 1)
+        self._send(proc, {"jsonrpc": "2.0", "id": 5,
+                          "method": "tools/call",
+                          "params": {"name": "check_pack",
+                                     "arguments": {
+                                         "body": {
+                                             "pack": "sql-data-mutation",
+                                             "sql": "SELECT region FROM orders LIMIT 100"}}}})
+        called = self._read(proc)
+        self.assertFalse(called["result"]["isError"])
+        result = json.loads(called["result"]["content"][0]["text"])
+        self.assertEqual(result["status"], "ok")
+        self.assertTrue(result["passed"])
+        self.assertEqual(result["checks"][0]["status"], "pass")
         proc.stdin.close()
         proc.wait(timeout=10)
         self.assertEqual(proc.returncode, 0)
