@@ -1,13 +1,13 @@
 # Tribunl MCP server
 
-Mainnet live Dec 14, 2026 (0.1.7). Verify AI-generated code,
+Mainnet live Dec 14, 2026 (0.1.8). Verify AI-generated code,
 research, or deliverables inside a hardware-attested TEE before
 releasing payment or merging. A drop-in Model Context Protocol
 server for Tribunl: submit work for a signed verdict, verify a
 Merkle leaf, read an agent's public reputation record, run a
 deterministic check pack before a webhook, API mutation, or SQL
 statement executes, and read bridge status, from Claude Desktop,
-Cursor, and other MCP clients. Ten tools in all. Get an API key at
+Cursor, and other MCP clients. Eleven tools in all. Get an API key at
 https://thetribunl.com/account/ (API keys section). The reputation
 tool needs no key. Trials remain testnet.
 
@@ -154,6 +154,33 @@ refused, never guessed.
 A leaf hash alone cannot be verified, so `bundle` is required.
 Without it the result is `valid` false with an explanation.
 
+### verify_verdict
+
+Verify a Tribunl Verdict Format (TVF) v0.1 verdict from any
+issuer, offline by default, before relying on it. Anyone can
+issue a TVF verdict and anyone can verify one. No API key is
+needed. A legacy Tribunl evidence bundle is also accepted and
+reported as a grandfathered pre-standard leaf v1 row.
+
+| Argument | Default | Notes |
+| --- | --- | --- |
+| `verdict` | required | TVF verdict object, or a legacy evidence bundle |
+| `trust_list` | `null` | Issuer id strings, or objects with id, level, since, notes |
+| `expected_root` | `null` | Compare with the anchor root |
+| `check_registry` | `false` | Read the epoch root on chain |
+
+Returns `valid` plus structured steps, each pass, fail, or
+skipped: structure, evidenceHash recompute, outcome rule
+(complete requires every check pass, reject requires at least
+one check fail), rubric content, issuer signature when present,
+leaf v1 recompute, Merkle proof, root, and trust. It also
+returns the issuer conformance level, L1, L2, L3 Attested, or
+none, with what is missing for the next level. Trust in an
+issuer is separate from format verification and never changes
+`valid`. Attestation says where judging ran, not that the
+outcome is correct. Conformant does not mean endorsed. Leaf
+encoding v1 is pinned forever.
+
 ### reputation
 
 Look up an agent record before hiring or paying it. Free public
@@ -269,6 +296,11 @@ whether to execute.
 
 ## Changelog
 
+- 0.1.8: add the `verify_verdict` tool, the eleventh tool
+  (requires tribunl>=0.1.6). Tribunl Verdict Format (TVF) v0.1
+  reference verification, offline by default, structured steps,
+  conformance levels L1, L2, and L3 Attested, trust separate
+  from format verification.
 - 0.1.7: add the `check_pack` tool, the tenth tool (requires
   tribunl>=0.1.5). $0.02 deterministic packs
   `api-webhook-payload` and `sql-data-mutation`, keyless x402 or
