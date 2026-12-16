@@ -24,8 +24,9 @@ from unittest.mock import patch
 
 STAGING = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(STAGING))
-# tribunl-mcp 0.1.8 requires tribunl>=0.1.6 (TVF v0.1 reference
-# verifier). Until that SDK is published and installed, run
+# tribunl-mcp 0.1.9 requires tribunl>=0.1.7 (declaration-aware
+# TVF v0.1 reference verifier). Until that SDK is published and
+# installed, run
 # against the sibling SDK source when it is present, so the
 # tests exercise the exact pairing that will ship.
 SDK_STAGING = Path(__file__).resolve().parents[2] / "tribunl"
@@ -467,8 +468,8 @@ class RegistryVerifyTests(ToolTestCase):
 
     def test_versions_are_the_staged_pairing(self):
         import tribunl_mcp
-        self.assertEqual(tribunl.__version__, "0.1.6")
-        self.assertEqual(tribunl_mcp.__version__, "0.1.8")
+        self.assertEqual(tribunl.__version__, "0.1.7")
+        self.assertEqual(tribunl_mcp.__version__, "0.1.9")
 
     def test_verify_post_cutover_mainnet_first(self):
         bundle, leaf = self.bundle_on("2026-12-14T08:00:00Z")
@@ -752,6 +753,101 @@ class VerifyVerdictToolTests(ToolTestCase):
         self.assertTrue(result["valid"])
         self.assertEqual(result["format"], "legacy-bundle")
 
+    # Declaration-aware trust (0.1.9). Keys 1 and 2 are public
+    # test keys, never real issuer keys.
+    SIGNER = "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf"
+
+    def signed_tvf(self, judged_at="2026-12-20T12:00:00Z"):
+        verdict = self.tvf()
+        verdict["judgedAt"] = judged_at
+        verdict["issuer"] = {"id": "erc8004:8453:1236752",
+                             "address": self.SIGNER}
+        verdict["rubric"]["contentHash"] = "0x" + "11" * 32
+        verdict["deliverableHash"] = "0x" + "cd" * 32
+        verdict["evidenceHash"] = tribunl.evidence_hash(verdict)
+        return tribunl.sign_verdict(verdict, 1)
+
+    def declaration(self):
+        record = {
+            "recordType": "tvf-key-declaration",
+            "tvfVersion": "0.1",
+            "issuerId": "erc8004:8453:1236752",
+            "signer": self.SIGNER,
+            "alg": "secp256k1-eip712",
+            "chainId": 8453,
+            "effectiveFrom": "2026-12-16T00:00:00Z",
+            "custody": {"type": "cvm-derived",
+                        "keyPath": "/tribunl/tvf-signing/v1"},
+            "status": "active",
+            "signatures": [],
+        }
+        record = tribunl.sign_key_record(
+            record, 1, role="issuer-signer")
+        return tribunl.sign_key_record(
+            record, 2, role="founder-countersigner")
+
+    def trust_document(self):
+        return {"tvfVersion": "0.1",
+                "publisher": {"id": "erc8004:8453:1236752"},
+                "updatedAt": "2026-12-16T00:00:00Z",
+                "criteria": "Listed issuers issue TVF verdicts.",
+                "issuers": [{
+                    "issuerId": "erc8004:8453:1236752",
+                    "level": "L3-attested",
+                    "since": "2026-12-15",
+                    "status": "listed",
+                    "signer": self.SIGNER,
+                    "signingSince": "2026-12-16T00:00:00Z",
+                    "keyDeclaration":
+                        "https://thetribunl.com/standard/"
+                        "key-declaration.json"}]}
+
+    def test_verify_verdict_declaration_trusted(self):
+        result = verify_verdict(
+            self.signed_tvf(), trust_list=self.trust_document(),
+            key_records=[self.declaration()])
+        self.assertEqual(result["status"], "verified")
+        self.assertTrue(result["valid"], result)
+        self.assertTrue(result["trust"]["trusted"])
+        self.assertEqual(
+            result["trust"]["declaration"]["status"], "declared")
+        self.assertEqual(result["steps"]["trust"]["status"],
+                         "pass")
+
+    def test_verify_verdict_revoked_key_not_trusted(self):
+        revocation = {
+            "recordType": "tvf-key-revocation",
+            "tvfVersion": "0.1",
+            "issuerId": "erc8004:8453:1236752",
+            "signer": self.SIGNER,
+            "alg": "secp256k1-eip712",
+            "chainId": 8453,
+            "effectiveAt": "2026-12-19T00:00:00Z",
+            "reason": "suspected compromise",
+            "signatures": [],
+        }
+        revocation = tribunl.sign_key_record(
+            revocation, 2, role="founder-countersigner")
+        result = verify_verdict(
+            self.signed_tvf(), trust_list=self.trust_document(),
+            key_records=[self.declaration(), revocation])
+        self.assertTrue(result["valid"], result)
+        self.assertFalse(result["trust"]["trusted"])
+        self.assertEqual(
+            result["trust"]["declaration"]["status"], "revoked")
+
+    def test_verify_verdict_unsigned_after_signing_since(self):
+        verdict = self.signed_tvf()
+        del verdict["signature"]
+        result = verify_verdict(
+            verdict, trust_list=self.trust_document(),
+            key_records=[self.declaration()])
+        self.assertTrue(result["valid"], result)
+        self.assertFalse(result["trust"]["trusted"])
+        self.assertEqual(
+            result["trust"]["declaration"]["status"],
+            "unsigned_after_signing_since")
+
 
 class StdioSmokeTests(unittest.TestCase):
     """End-to-end MCP protocol test over stdio: spawn the real
@@ -889,6 +985,16 @@ class StdioSmokeTests(unittest.TestCase):
         names = sorted(t["name"] for t in listed["result"]["tools"])
         self.assertEqual(names, ["assertion", "check_balance", "check_pack", "evaluate", "fast_verdict", "guard_check", "reputation", "spend_check", "status", "verify", "verify_verdict"])
         self.assertEqual(len(names), 11)
+        self.assertFalse(any("sign" in name for name in names),
+                         "no signing tool by design")
+        verify_verdict_tool = next(
+            t for t in listed["result"]["tools"]
+            if t["name"] == "verify_verdict")
+        self.assertIn(
+            "key_records",
+            verify_verdict_tool["inputSchema"]["properties"])
+        self.assertIn("no signing tool",
+                      verify_verdict_tool["description"])
         check_pack_tool = next(
             t for t in listed["result"]["tools"]
             if t["name"] == "check_pack")
