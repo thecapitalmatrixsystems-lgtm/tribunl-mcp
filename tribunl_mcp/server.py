@@ -22,7 +22,11 @@ https://a2a.thetribunl.com:
   verification, offline by default. Anyone can issue a TVF
   verdict and anyone can verify one; trust in an issuer is a
   separate optional list and never changes the format result.
-  Eleven tools in all.
+  Step 9 trust is declaration-aware: key declaration, rotation,
+  and revocation records check the verdict signer against the
+  declared key timeline. There is no signing tool here by
+  design: agents verify, issuers sign in their own
+  infrastructure with their own keys. Eleven tools in all.
 - status: bridge address plus honest static pricing and trial info.
 
 Auth is the TRIBUNL_API_KEY environment variable only. The key
@@ -106,7 +110,11 @@ server = MCPServer(
         "a Tribunl Verdict Format (TVF) v0.1 verdict from any "
         "issuer, offline, with structured steps and a "
         "conformance level; trust in an issuer is separate from "
-        "format verification (verify_verdict). Check "
+        "format verification and declaration-aware when key "
+        "declaration, rotation, or revocation records are "
+        "supplied (verify_verdict). There is no signing tool: "
+        "agents verify, issuers sign in their own "
+        "infrastructure. Check "
         "pricing, the full ladder, and trials when deciding "
         "which check to call (status). Mainnet live Dec 14, "
         "2026. Full ladder: assertions $0.01, guard $0.02, "
@@ -438,7 +446,7 @@ def check_pack(body: dict, payment_header: str | None = None) -> dict:
         return _error(
             "bridge_error",
             "the installed tribunl SDK has no check_pack method; "
-            "tribunl-mcp 0.1.7 requires tribunl>=0.1.5")
+            "tribunl-mcp 0.1.9 requires tribunl>=0.1.7")
 
 
 @server.tool()
@@ -477,7 +485,7 @@ def reputation(agent_id: str) -> dict:
         return _error(
             "bridge_error",
             "the installed tribunl SDK has no reputation method; "
-            "tribunl-mcp 0.1.7 requires tribunl>=0.1.5")
+            "tribunl-mcp 0.1.9 requires tribunl>=0.1.7")
     except TribunlError as exc:
         if "No public reputation profile" in str(exc):
             return _error("unknown_agent", str(exc))
@@ -553,7 +561,9 @@ def verify(leaf: str, bundle: dict | None = None,
 
 
 @server.tool()
-def verify_verdict(verdict: dict, trust_list: list | None = None,
+def verify_verdict(verdict: dict,
+                   trust_list: list | dict | None = None,
+                   key_records: list | None = None,
                    expected_root: str | None = None,
                    check_registry: bool = False) -> dict:
     """Verify a Tribunl Verdict Format (TVF) v0.1 verdict from
@@ -567,17 +577,31 @@ def verify_verdict(verdict: dict, trust_list: list | None = None,
     structure, evidenceHash recompute from canonical JSON, the
     outcome rule (complete requires every check pass, reject
     requires at least one check fail), rubric content, issuer
-    signature when present (secp256k1 EIP-191 or Ed25519), leaf
-    v1 recompute, Merkle proof to the epoch root, root, and
-    trust. It also carries the issuer conformance level: L1,
+    signature when present (secp256k1 EIP-712 or EIP-191, or
+    Ed25519), leaf v1 recompute, Merkle proof to the epoch
+    root, root, and trust. It also carries the issuer
+    conformance level: L1,
     L2, L3 Attested, or none, with what is missing for the next
     level. Attestation says where judging ran, not that the
     outcome is correct. Conformant does not mean endorsed.
 
     Trust in an issuer is separate from format verification:
-    pass trust_list (issuer id strings, or objects with id,
-    level, since, notes) for a separate trust decision that
-    never changes valid. Pass expected_root to compare with the
+    pass trust_list (issuer id strings, objects with id or
+    issuerId, level, since, notes, and optionally signer,
+    signingSince, and keyDeclaration fields, or a whole trust
+    list document with an issuers list) for a separate trust
+    decision that never changes valid. Pass key_records (key
+    declaration, rotation, and revocation record objects) for
+    declaration-aware step 9 trust: a verdict signed by an
+    undeclared or revoked key, signed before its declaration
+    took effect, or unsigned on or after signingSince is not
+    trusted even when the signature checks out; a retired key
+    after rotation and a historical unsigned verdict from
+    before signingSince are warnings. A keyDeclaration URL is
+    reported, never fetched. This tool only verifies. There is
+    no signing tool in this server and no key is ever accepted
+    here: issuers sign in their own infrastructure. Pass
+    expected_root to compare with the
     anchor root. Set check_registry true to read the epoch root
     from the VerdictRegistry, Base mainnet first with Base
     Sepolia fallback for epochs before the Dec 14, 2026 cutover;
@@ -585,15 +609,16 @@ def verify_verdict(verdict: dict, trust_list: list | None = None,
     fails the verdict. No API key is needed for this tool.
     """
     verify_fn = getattr(tribunl, "verify_verdict", None)
-    if verify_fn is None:
+    if verify_fn is None or not hasattr(tribunl, "sign_verdict"):
         return _error(
             "sdk_too_old",
-            "the installed tribunl SDK has no TVF verifier; "
-            "upgrade to tribunl>=0.1.6",
+            "the installed tribunl SDK has no declaration-aware "
+            "TVF verifier; upgrade to tribunl>=0.1.7",
             valid=False)
     try:
         result = verify_fn(
             verdict, trust_list=trust_list,
+            key_records=key_records,
             expected_root=expected_root,
             check_registry=check_registry,
             **(_registry_config_kwargs() if check_registry
@@ -668,8 +693,11 @@ def status() -> dict:
             "Tribunl Verdict Format v0.1 reference verifier in "
             "the SDK (verify_verdict) and as an MCP tool; anyone "
             "can issue, anyone can verify, trust is a separate "
-            "list; leaf v1 pinned; conformance L1, L2, L3 "
-            "Attested; no score"
+            "list and declaration-aware when key declaration, "
+            "rotation, or revocation records are supplied; leaf "
+            "v1 pinned; conformance L1, L2, L3 Attested; no "
+            "score; no signing tool, issuers sign in their own "
+            "infrastructure"
         ),
         "api_key_configured": bool(os.environ.get("TRIBUNL_API_KEY")),
         "bridge_health": "unknown (the SDK has no bridge health endpoint)",
