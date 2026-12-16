@@ -1,6 +1,6 @@
 # Tribunl MCP server
 
-Mainnet live Dec 14, 2026 (0.1.8). Verify AI-generated code,
+Mainnet live Dec 14, 2026 (0.1.9). Verify AI-generated code,
 research, or deliverables inside a hardware-attested TEE before
 releasing payment or merging. A drop-in Model Context Protocol
 server for Tribunl: submit work for a signed verdict, verify a
@@ -165,7 +165,8 @@ reported as a grandfathered pre-standard leaf v1 row.
 | Argument | Default | Notes |
 | --- | --- | --- |
 | `verdict` | required | TVF verdict object, or a legacy evidence bundle |
-| `trust_list` | `null` | Issuer id strings, or objects with id, level, since, notes |
+| `trust_list` | `null` | Issuer id strings, objects with id or issuerId, level, since, notes, and optionally signer, signingSince, keyDeclaration, or a whole trust list document with an issuers list |
+| `key_records` | `null` | Key declaration, rotation, and revocation record objects for declaration-aware step 9 trust |
 | `expected_root` | `null` | Compare with the anchor root |
 | `check_registry` | `false` | Read the epoch root on chain |
 
@@ -177,9 +178,19 @@ leaf v1 recompute, Merkle proof, root, and trust. It also
 returns the issuer conformance level, L1, L2, L3 Attested, or
 none, with what is missing for the next level. Trust in an
 issuer is separate from format verification and never changes
-`valid`. Attestation says where judging ran, not that the
-outcome is correct. Conformant does not mean endorsed. Leaf
-encoding v1 is pinned forever.
+`valid`. Step 9 trust is declaration-aware: with `key_records`
+or trust entry `signer`, `signingSince`, and `keyDeclaration`
+fields, a verdict signed by an undeclared or revoked key,
+signed before its declaration took effect, or unsigned on or
+after `signingSince` is not trusted even when the signature
+checks out. A retired key after rotation and a historical
+unsigned verdict from before `signingSince` are warnings. A
+`keyDeclaration` URL is reported, never fetched. This server
+only verifies: there is no signing tool and no key is ever
+accepted here, because issuers sign in their own
+infrastructure. Attestation says where judging ran, not that
+the outcome is correct. Conformant does not mean endorsed.
+Leaf encoding v1 is pinned forever.
 
 ### reputation
 
@@ -296,6 +307,13 @@ whether to execute.
 
 ## Changelog
 
+- 0.1.9: declaration-aware `verify_verdict` trust (requires
+  tribunl>=0.1.7). New `key_records` argument for key
+  declaration, rotation, and revocation records, trust entries
+  may carry signer, signingSince, and keyDeclaration fields,
+  and a whole trust list document is accepted. Still eleven
+  tools, still no signing tool: agents verify, issuers sign in
+  their own infrastructure.
 - 0.1.8: add the `verify_verdict` tool, the eleventh tool
   (requires tribunl>=0.1.6). Tribunl Verdict Format (TVF) v0.1
   reference verification, offline by default, structured steps,
