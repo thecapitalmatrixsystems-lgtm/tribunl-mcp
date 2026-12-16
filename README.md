@@ -313,6 +313,7 @@ whether to execute.
 
 ## Changelog
 
+- 0.1.10: add `precedent_search`, free case-law search before paying or delivering, and tool annotations on all twelve tools (requires tribunl>=0.1.8).
 - 0.1.9: declaration-aware `verify_verdict` trust (requires
   tribunl>=0.1.7). New `key_records` argument for key
   declaration, rotation, and revocation records, trust entries
