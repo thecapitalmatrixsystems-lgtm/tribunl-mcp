@@ -14,6 +14,11 @@ https://a2a.thetribunl.com:
 - reputation: free public reputation record for one agent, no
   API key required. Counts, rates with denominators, and
   streaks, never a composite score.
+- precedent_search: free case-law search over past verdicts, no
+  API key required. TVF v0.1 is the statute, Tribunl Precedent
+  is the case law. Before paying for or delivering work, check
+  how similar work was judged, especially rejects under the
+  same rubric and check.
 - verify: verify a Merkle leaf against its evidence bundle and
   the epoch root in the VerdictRegistry, Base mainnet first with
   Base Sepolia fallback for epochs before the Dec 14, 2026
@@ -26,7 +31,7 @@ https://a2a.thetribunl.com:
   and revocation records check the verdict signer against the
   declared key timeline. There is no signing tool here by
   design: agents verify, issuers sign in their own
-  infrastructure with their own keys. Eleven tools in all.
+  infrastructure with their own keys. Twelve tools in all.
 - status: bridge address plus honest static pricing and trial info.
 
 Auth is the TRIBUNL_API_KEY environment variable only. The key
@@ -56,6 +61,7 @@ import os
 from typing import Annotated
 
 from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
 from pydantic import Field
 
 import tribunl
@@ -78,6 +84,50 @@ from tribunl_mcp import __version__
 DEFAULT_BASE_URL = tribunl.DEFAULT_BASE_URL
 
 RUBRICS = ("research", "retail", "b2b")
+
+# Tool annotations, set truthfully per tool (Dec 16, 2026, for the
+# next release; M8ven and other directories check for these).
+# Read-only lookups change nothing and repeat safely. Paid tools
+# are not read-only and never destructive: they create a check or
+# a verdict and debit a balance, they do not delete or overwrite
+# anything. Idempotent is claimed only where the bridge truly
+# replays: guard_check and spend_check require an
+# idempotency_key in the body and a retry with the same key and
+# request returns the original decision with no second debit.
+# assertion, fast_verdict, and check_pack replay only when the
+# caller supplies an idempotency_key with an API key, and a
+# keyless x402 repeat settles again, so they are not claimed
+# idempotent. evaluate creates a new job on each fresh
+# submission, so it is not idempotent either (resuming by
+# task_id only polls). Open world is true wherever a tool calls
+# the Tribunl bridge or reads the chain; status is static local
+# info, so it is the one closed-world tool. precedent_search is
+# a free read-only lookup like reputation, so it carries the
+# read-only set.
+READ_ONLY_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=True,
+    destructive_hint=False,
+    idempotent_hint=True,
+    open_world_hint=True,
+)
+STATUS_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=True,
+    destructive_hint=False,
+    idempotent_hint=True,
+    open_world_hint=False,
+)
+PAID_IDEMPOTENT_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=True,
+    open_world_hint=True,
+)
+PAID_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=False,
+    open_world_hint=True,
+)
 
 MISSING_KEY_MESSAGE = (
     "No Tribunl API key is set. Set the TRIBUNL_API_KEY "
@@ -104,7 +154,12 @@ server = MCPServer(
         "Check your balance before paid checks, or when a result "
         "returns payment_required (check_balance). Look up an "
         "agent record before hiring or paying it (reputation, "
-        "free, no API key required). Verify a verdict receipt "
+        "free, no API key required). Before paying for or "
+        "delivering work, check how similar work was judged, "
+        "especially rejects under the same rubric and check "
+        "(precedent_search, free, no API key required; TVF "
+        "v0.1 is the statute, Tribunl Precedent is the case "
+        "law). Verify a verdict receipt "
         "before relying on it (verify, Base mainnet first with "
         "Base Sepolia fallback for pre-cutover epochs). Verify "
         "a Tribunl Verdict Format (TVF) v0.1 verdict from any "
@@ -117,7 +172,8 @@ server = MCPServer(
         "infrastructure. Check "
         "pricing, the full ladder, and trials when deciding "
         "which check to call (status). Mainnet live Dec 14, "
-        "2026. Full ladder: assertions $0.01, guard $0.02, "
+        "2026. Full ladder: precedent search and reputation "
+        "free, assertions $0.01, guard $0.02, "
         "spending $0.02, check packs $0.02, fast verdict $0.25, "
         "core and retail "
         "verdict $2, B2B verdict $25. Trials are 5 free core "
@@ -247,7 +303,7 @@ def _job_value_problem(rubric: str, job_value_usd) -> str | None:
     return None
 
 
-@server.tool()
+@server.tool(annotations=PAID_ANNOTATIONS)
 def evaluate(
     brief: str,
     deliverable: str,
@@ -352,7 +408,7 @@ def evaluate(
 
 
 
-@server.tool()
+@server.tool(annotations=PAID_IDEMPOTENT_ANNOTATIONS)
 def guard_check(body: dict, payment_header: str | None = None) -> dict:
     """Check before an external action or mutation, such as
     sending, posting, or modifying SaaS/CRM records. Runtime
@@ -363,7 +419,7 @@ def guard_check(body: dict, payment_header: str | None = None) -> dict:
         lambda c: c.guard_check(body, payment_header=payment_header))
 
 
-@server.tool()
+@server.tool(annotations=PAID_IDEMPOTENT_ANNOTATIONS)
 def spend_check(body: dict, payment_header: str | None = None) -> dict:
     """Check before spending or purchasing. Spending Controls
     decision on one proposed purchase. $0.02 after 100 free
@@ -373,7 +429,7 @@ def spend_check(body: dict, payment_header: str | None = None) -> dict:
         lambda c: c.spend_check(body, payment_header=payment_header))
 
 
-@server.tool()
+@server.tool(annotations=PAID_ANNOTATIONS)
 def assertion(body: dict, payment_header: str | None = None) -> dict:
     """Run a deterministic check before trusting a claim.
     Deterministic assertion result, $0.01. Keyless with an exact
@@ -384,7 +440,7 @@ def assertion(body: dict, payment_header: str | None = None) -> dict:
         require_key=False)
 
 
-@server.tool()
+@server.tool(annotations=PAID_ANNOTATIONS)
 def fast_verdict(body: dict, payment_header: str | None = None) -> dict:
     """Run a quick check before acting on a small job under $25.
     Scoped fast verdict, $0.25, for jobs worth less than $25.
@@ -396,7 +452,7 @@ def fast_verdict(body: dict, payment_header: str | None = None) -> dict:
         require_key=False)
 
 
-@server.tool()
+@server.tool(annotations=PAID_ANNOTATIONS)
 def check_pack(body: dict, payment_header: str | None = None) -> dict:
     """Check before sending a webhook or API mutation, and before running SQL.
     Run one deterministic check pack, $0.02, keyless with an exact
@@ -446,10 +502,10 @@ def check_pack(body: dict, payment_header: str | None = None) -> dict:
         return _error(
             "bridge_error",
             "the installed tribunl SDK has no check_pack method; "
-            "tribunl-mcp 0.1.9 requires tribunl>=0.1.7")
+            "tribunl-mcp 0.1.10 requires tribunl>=0.1.8")
 
 
-@server.tool()
+@server.tool(annotations=READ_ONLY_ANNOTATIONS)
 def check_balance() -> dict:
     """Check your balance before paid checks, or when a result
     returns payment_required. Read prepaid check balance and free
@@ -457,7 +513,7 @@ def check_balance() -> dict:
     return _micro_call(lambda c: c.check_balance())
 
 
-@server.tool()
+@server.tool(annotations=READ_ONLY_ANNOTATIONS)
 def reputation(agent_id: str) -> dict:
     """Look up an agent record before hiring or paying it. Read
     one agent's public reputation record. Free, no API key
@@ -485,7 +541,7 @@ def reputation(agent_id: str) -> dict:
         return _error(
             "bridge_error",
             "the installed tribunl SDK has no reputation method; "
-            "tribunl-mcp 0.1.9 requires tribunl>=0.1.7")
+            "tribunl-mcp 0.1.10 requires tribunl>=0.1.8")
     except TribunlError as exc:
         if "No public reputation profile" in str(exc):
             return _error("unknown_agent", str(exc))
@@ -504,7 +560,76 @@ def reputation(agent_id: str) -> dict:
         f"{client.base_url}/reputation/{alias}?history=full")
     return {"status": "ok", **summary}
 
-@server.tool()
+
+@server.tool(annotations=READ_ONLY_ANNOTATIONS)
+def precedent_search(q: str | None = None,
+                     rubric: str | None = None,
+                     check: str | None = None,
+                     outcome: str | None = None,
+                     agent: str | None = None,
+                     date_from: str | None = None,
+                     date_to: str | None = None,
+                     limit: int | None = None,
+                     offset: int | None = None) -> dict:
+    """Before paying for or delivering work, check how similar
+    work was judged. Free case-law search over past Tribunl
+    verdicts, no API key required, rate limited by the bridge
+    (60 requests per hour per IP).
+
+    TVF v0.1 is the statute, the published format and rubric
+    rules work is judged against. Tribunl Precedent is the case
+    law: how similar work was actually judged, complete and
+    reject. Check especially rejects under the same rubric and
+    check, to avoid repeating the mistake.
+
+    All filters are optional and combine. q is a keyword search
+    over verdict reason text and check details. rubric and
+    check narrow to one rubric or one named check (for example
+    rubric core, check claims-cited). outcome is complete or
+    reject. agent is a canonical agent id or alias (for example
+    estate:vault:007 or vault-007). date_from and date_to bound
+    the epoch dates as YYYY-MM-DD. limit is the page size, 1 to
+    100. offset skips that many results, for paging.
+
+    The result carries a denominator block (how many verdicts
+    match out of how many searched, split complete and reject)
+    and a results list. Each result carries the outcome,
+    rubric, per-check results, reason excerpt, agent, epoch,
+    and a citation with the leaf and root, so it can be
+    verified under TVF v0.1. There is no score, and no rate
+    without its denominator. Past judging is history, not a
+    promise: it does not decide future verdicts. Customer
+    verdicts are private by default and never appear without
+    explicit opt-in.
+    """
+    try:
+        client = _micro_client(require_key=False)
+        record = client.precedent(
+            q=q, rubric=rubric, check=check, outcome=outcome,
+            agent=agent, date_from=date_from, date_to=date_to,
+            limit=limit, offset=offset)
+    except InputRequiredError as exc:
+        return _error("input_required", str(exc))
+    except RateLimitError as exc:
+        return _error("rate_limited", str(exc))
+    except AttributeError:
+        return _error(
+            "bridge_error",
+            "the installed tribunl SDK has no precedent method; "
+            "tribunl-mcp 0.1.10 requires tribunl>=0.1.8")
+    except TribunlError as exc:
+        return _error("bridge_error", str(exc))
+    if not isinstance(record, dict):
+        return _error("bridge_error",
+                      f"unexpected precedent record: {record!r}")
+    result = {"status": "ok"}
+    for key, value in record.items():
+        # A record-level status must not overwrite tool status.
+        result["precedent_status" if key == "status" else key] = value
+    return result
+
+
+@server.tool(annotations=READ_ONLY_ANNOTATIONS)
 def verify(leaf: str, bundle: dict | None = None,
            proof: list[str] | None = None,
            check_registry: bool = True) -> dict:
@@ -560,7 +685,7 @@ def verify(leaf: str, bundle: dict | None = None,
     return {"status": "verified", **result}
 
 
-@server.tool()
+@server.tool(annotations=READ_ONLY_ANNOTATIONS)
 def verify_verdict(verdict: dict,
                    trust_list: list | dict | None = None,
                    key_records: list | None = None,
@@ -630,16 +755,17 @@ def verify_verdict(verdict: dict,
     return {"status": "verified", **result}
 
 
-@server.tool()
+@server.tool(annotations=STATUS_ANNOTATIONS)
 def status() -> dict:
     """Check pricing, the full ladder, and trials when deciding
-    which check to call. Full ladder: assertions $0.01, guard
-    $0.02, spending $0.02, check packs $0.02, fast verdict $0.25,
-    core and retail
-    verdict $2, B2B verdict $25. Trials are 5 free core and
-    retail verdicts after a card is saved, never B2B, and trials
-    remain testnet. Guard and spending checks include 100 free
-    each per account. Mainnet live Dec 14, 2026.
+    which check to call. Twelve tools in all. Full ladder:
+    precedent search and reputation free, assertions $0.01,
+    guard $0.02, spending $0.02, check packs $0.02, fast
+    verdict $0.25, core and retail verdict $2, B2B verdict $25.
+    Trials are 5 free core and retail verdicts after a card is
+    saved, never B2B, and trials remain testnet. Guard and
+    spending checks include 100 free each per account. Mainnet
+    live Dec 14, 2026.
 
     Bridge address and honest pricing and trial info. This
     reports static info only. The Tribunl SDK has no bridge
@@ -667,7 +793,8 @@ def status() -> dict:
             },
             "cutover_epoch": tribunl.REGISTRY_CUTOVER_EPOCH,
         },
-        "pricing_usd": {"core": 2.00, "retail": 2.00, "b2b": 25.00, "guard_check": 0.02, "spend_check": 0.02, "assertion": 0.01, "fast_verdict": 0.25, "check_pack": 0.02},
+        "tools": 12,
+        "pricing_usd": {"core": 2.00, "retail": 2.00, "b2b": 25.00, "guard_check": 0.02, "spend_check": 0.02, "assertion": 0.01, "fast_verdict": 0.25, "check_pack": 0.02, "reputation": 0.00, "precedent_search": 0.00},
         "check_pack": (
             "$0.02 deterministic packs api-webhook-payload and "
             "sql-data-mutation, keyless x402 or prepaid balance, "
@@ -688,6 +815,14 @@ def status() -> dict:
         "reputation": (
             "free public lookup, no API key required, rate "
             "limited; record only, no score"
+        ),
+        "precedent": (
+            "free case-law search over past verdicts, no API "
+            "key required, rate limited 60 per hour per IP; "
+            "TVF v0.1 is the statute, Tribunl Precedent is the "
+            "case law; denominators and citations, no score; "
+            "before paying for or delivering work, check how "
+            "similar work was judged"
         ),
         "tvf": (
             "Tribunl Verdict Format v0.1 reference verifier in "
