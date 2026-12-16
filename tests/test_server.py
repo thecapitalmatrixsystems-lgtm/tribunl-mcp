@@ -24,17 +24,15 @@ from unittest.mock import patch
 
 STAGING = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(STAGING))
-# tribunl-mcp 0.1.7 requires tribunl>=0.1.5 (check packs,
-# reputation lookup;
-# mainnet-first registry verify). Until that SDK is published and installed,
-# run against the SDK staging source when it is present, so the
+# tribunl-mcp 0.1.8 requires tribunl>=0.1.6 (TVF v0.1 reference
+# verifier). Until that SDK is published and installed, run
+# against the sibling SDK source when it is present, so the
 # tests exercise the exact pairing that will ship.
-SDK_STAGING = (Path(__file__).resolve().parents[3]
-               / "sdk-v1" / "staging" / "python")
+SDK_STAGING = Path(__file__).resolve().parents[2] / "tribunl"
 if (SDK_STAGING / "tribunl.py").exists():
     sys.path.insert(0, str(SDK_STAGING))
 
-from tribunl_mcp.server import check_pack, evaluate, reputation, status, verify  # noqa: E402
+from tribunl_mcp.server import check_pack, evaluate, reputation, status, verify, verify_verdict  # noqa: E402
 
 import tribunl  # noqa: E402
 
@@ -469,8 +467,8 @@ class RegistryVerifyTests(ToolTestCase):
 
     def test_versions_are_the_staged_pairing(self):
         import tribunl_mcp
-        self.assertEqual(tribunl.__version__, "0.1.5")
-        self.assertEqual(tribunl_mcp.__version__, "0.1.7")
+        self.assertEqual(tribunl.__version__, "0.1.6")
+        self.assertEqual(tribunl_mcp.__version__, "0.1.8")
 
     def test_verify_post_cutover_mainnet_first(self):
         bundle, leaf = self.bundle_on("2026-12-14T08:00:00Z")
@@ -704,6 +702,57 @@ class StatusTests(ToolTestCase):
         self.assertFalse(result["api_key_configured"])
 
 
+class VerifyVerdictToolTests(ToolTestCase):
+    def tvf(self):
+        verdict = {
+            "tvfVersion": "0.1",
+            "verdictId": "erc8004:8453:1236752:42",
+            "jobId": 42,
+            "issuer": {"id": "erc8004:8453:1236752",
+                       "address": EVALUATOR},
+            "subject": {"id": "estate:vault:007",
+                        "granularity": "individual"},
+            "outcome": "complete",
+            "rubric": {"id": "research", "version": "0.2"},
+            "checks": [{"id": "claims-cited", "result": "pass",
+                        "detail": "ok"}],
+            "judgedAt": "2026-12-15T12:00:00Z",
+            "hashAlg": "keccak256",
+            "hashProfile": "tvf-0.1",
+            "attestation": {"type": "none",
+                            "quoteHash": "0x" + "00" * 32},
+        }
+        verdict["evidenceHash"] = tribunl.evidence_hash(verdict)
+        return verdict
+
+    def test_verify_verdict_l1_offline(self):
+        result = verify_verdict(self.tvf())
+        self.assertEqual(result["status"], "verified")
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["conformance"]["issuer_level"],
+                         "L1")
+        self.assertEqual(result["steps"]["trust"]["status"],
+                         "skipped")
+
+    def test_verify_verdict_trust_separate(self):
+        result = verify_verdict(self.tvf(), trust_list=["other"])
+        self.assertTrue(result["valid"])
+        self.assertFalse(result["trust"]["trusted"])
+
+    def test_verify_verdict_tamper_fails(self):
+        verdict = self.tvf()
+        verdict["checks"][0]["detail"] = "changed"
+        result = verify_verdict(verdict)
+        self.assertFalse(result["valid"])
+        self.assertEqual(result["steps"]["evidence_hash"]["status"],
+                         "fail")
+
+    def test_verify_verdict_legacy_bundle(self):
+        result = verify_verdict(self.bundle)
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["format"], "legacy-bundle")
+
+
 class StdioSmokeTests(unittest.TestCase):
     """End-to-end MCP protocol test over stdio: spawn the real
     server as a subprocess, speak JSON-RPC, and call evaluate
@@ -786,8 +835,10 @@ class StdioSmokeTests(unittest.TestCase):
             pythonpath.insert(0, str(SDK_STAGING))
         env["PYTHONPATH"] = os.pathsep.join(pythonpath)
         venv_python = STAGING / ".venv" / "bin" / "python"
+        python = str(venv_python) if venv_python.exists() \
+            else sys.executable
         proc = subprocess.Popen(
-            [str(venv_python), "-m", "tribunl_mcp"],
+            [python, "-m", "tribunl_mcp"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, bufsize=1, env=env)
 
@@ -836,8 +887,8 @@ class StdioSmokeTests(unittest.TestCase):
                           "method": "tools/list"})
         listed = self._read(proc)
         names = sorted(t["name"] for t in listed["result"]["tools"])
-        self.assertEqual(names, ["assertion", "check_balance", "check_pack", "evaluate", "fast_verdict", "guard_check", "reputation", "spend_check", "status", "verify"])
-        self.assertEqual(len(names), 10)
+        self.assertEqual(names, ["assertion", "check_balance", "check_pack", "evaluate", "fast_verdict", "guard_check", "reputation", "spend_check", "status", "verify", "verify_verdict"])
+        self.assertEqual(len(names), 11)
         check_pack_tool = next(
             t for t in listed["result"]["tools"]
             if t["name"] == "check_pack")
