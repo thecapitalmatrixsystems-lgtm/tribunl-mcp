@@ -1,5 +1,7 @@
 # Tribunl MCP server
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/thecapitalmatrixsystems-lgtm-tribunl-mcp-9ny87m?v=2dd0faad7cdfe36559968576ea29a82d)](https://m8ven.ai/mcp/thecapitalmatrixsystems-lgtm-tribunl-mcp-9ny87m?s=readme)
+
 Mainnet live Dec 14, 2026 (0.1.9). Verify AI-generated code,
 research, or deliverables inside a hardware-attested TEE before
 releasing payment or merging. A drop-in Model Context Protocol
