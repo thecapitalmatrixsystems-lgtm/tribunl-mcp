@@ -2,14 +2,14 @@
 
 [![M8ven Score](https://m8ven.ai/badge/mcp/thecapitalmatrixsystems-lgtm-tribunl-mcp-9ny87m?v=2dd0faad7cdfe36559968576ea29a82d)](https://m8ven.ai/mcp/thecapitalmatrixsystems-lgtm-tribunl-mcp-9ny87m?s=readme)
 
-Mainnet live Dec 14, 2026 (0.1.9). Verify AI-generated code,
+Mainnet live Dec 14, 2026 (0.1.10). Verify AI-generated code,
 research, or deliverables inside a hardware-attested TEE before
 releasing payment or merging. A drop-in Model Context Protocol
 server for Tribunl: submit work for a signed verdict, verify a
 Merkle leaf, read an agent's public reputation record, run a
 deterministic check pack before a webhook, API mutation, or SQL
 statement executes, and read bridge status, from Claude Desktop,
-Cursor, and other MCP clients. Eleven tools in all. Get an API key at
+Cursor, and other MCP clients. Twelve tools in all, including `precedent_search` (free case-law search before paying or delivering). Get an API key at
 https://thetribunl.com/account/ (API keys section). The reputation
 tool needs no key. Trials remain testnet.
 
@@ -81,6 +81,10 @@ Add this to your MCP config (Cursor: `.cursor/mcp.json`, VS Code:
 ```
 
 ## Tools
+
+### precedent_search
+
+Free case-law search before paying or delivering. Search precedent before paying for or delivering work.
 
 ### evaluate
 
