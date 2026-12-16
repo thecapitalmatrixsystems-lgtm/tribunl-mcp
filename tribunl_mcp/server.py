@@ -9,7 +9,7 @@ https://a2a.thetribunl.com:
 - assertion: $0.01 deterministic result.
 - fast_verdict: $0.25 scoped result for jobs worth less than $25.
 - check_pack: $0.02 deterministic pack before a webhook or API
-  mutation, or before running SQL. Ten tools in all.
+  mutation, or before running SQL.
 - check_balance: prepaid balance and free counts.
 - reputation: free public reputation record for one agent, no
   API key required. Counts, rates with denominators, and
@@ -18,6 +18,11 @@ https://a2a.thetribunl.com:
   the epoch root in the VerdictRegistry, Base mainnet first with
   Base Sepolia fallback for epochs before the Dec 14, 2026
   cutover.
+- verify_verdict: Tribunl Verdict Format (TVF) v0.1 reference
+  verification, offline by default. Anyone can issue a TVF
+  verdict and anyone can verify one; trust in an issuer is a
+  separate optional list and never changes the format result.
+  Eleven tools in all.
 - status: bridge address plus honest static pricing and trial info.
 
 Auth is the TRIBUNL_API_KEY environment variable only. The key
@@ -97,7 +102,11 @@ server = MCPServer(
         "agent record before hiring or paying it (reputation, "
         "free, no API key required). Verify a verdict receipt "
         "before relying on it (verify, Base mainnet first with "
-        "Base Sepolia fallback for pre-cutover epochs). Check "
+        "Base Sepolia fallback for pre-cutover epochs). Verify "
+        "a Tribunl Verdict Format (TVF) v0.1 verdict from any "
+        "issuer, offline, with structured steps and a "
+        "conformance level; trust in an issuer is separate from "
+        "format verification (verify_verdict). Check "
         "pricing, the full ladder, and trials when deciding "
         "which check to call (status). Mainnet live Dec 14, "
         "2026. Full ladder: assertions $0.01, guard $0.02, "
@@ -544,6 +553,59 @@ def verify(leaf: str, bundle: dict | None = None,
 
 
 @server.tool()
+def verify_verdict(verdict: dict, trust_list: list | None = None,
+                   expected_root: str | None = None,
+                   check_registry: bool = False) -> dict:
+    """Verify a Tribunl Verdict Format (TVF) v0.1 verdict from
+    any issuer, offline by default, before relying on it.
+
+    Anyone can issue a TVF verdict and anyone can verify one.
+    Pass the verdict object as verdict. A legacy Tribunl
+    evidence bundle is also accepted and reported as a
+    grandfathered pre-standard leaf v1 row. The result carries
+    valid plus structured steps, each pass, fail, or skipped:
+    structure, evidenceHash recompute from canonical JSON, the
+    outcome rule (complete requires every check pass, reject
+    requires at least one check fail), rubric content, issuer
+    signature when present (secp256k1 EIP-191 or Ed25519), leaf
+    v1 recompute, Merkle proof to the epoch root, root, and
+    trust. It also carries the issuer conformance level: L1,
+    L2, L3 Attested, or none, with what is missing for the next
+    level. Attestation says where judging ran, not that the
+    outcome is correct. Conformant does not mean endorsed.
+
+    Trust in an issuer is separate from format verification:
+    pass trust_list (issuer id strings, or objects with id,
+    level, since, notes) for a separate trust decision that
+    never changes valid. Pass expected_root to compare with the
+    anchor root. Set check_registry true to read the epoch root
+    from the VerdictRegistry, Base mainnet first with Base
+    Sepolia fallback for epochs before the Dec 14, 2026 cutover;
+    an unreadable or unpublished root skips that step and never
+    fails the verdict. No API key is needed for this tool.
+    """
+    verify_fn = getattr(tribunl, "verify_verdict", None)
+    if verify_fn is None:
+        return _error(
+            "sdk_too_old",
+            "the installed tribunl SDK has no TVF verifier; "
+            "upgrade to tribunl>=0.1.6",
+            valid=False)
+    try:
+        result = verify_fn(
+            verdict, trust_list=trust_list,
+            expected_root=expected_root,
+            check_registry=check_registry,
+            **(_registry_config_kwargs() if check_registry
+               else {}))
+    except RegistryConfigError as exc:
+        return _error("registry_config", str(exc), valid=False)
+    except TribunlError as exc:
+        return _error("bridge_error", str(exc), valid=False)
+    return {"status": "verified", **result}
+
+
+@server.tool()
 def status() -> dict:
     """Check pricing, the full ladder, and trials when deciding
     which check to call. Full ladder: assertions $0.01, guard
@@ -601,6 +663,13 @@ def status() -> dict:
         "reputation": (
             "free public lookup, no API key required, rate "
             "limited; record only, no score"
+        ),
+        "tvf": (
+            "Tribunl Verdict Format v0.1 reference verifier in "
+            "the SDK (verify_verdict) and as an MCP tool; anyone "
+            "can issue, anyone can verify, trust is a separate "
+            "list; leaf v1 pinned; conformance L1, L2, L3 "
+            "Attested; no score"
         ),
         "api_key_configured": bool(os.environ.get("TRIBUNL_API_KEY")),
         "bridge_health": "unknown (the SDK has no bridge health endpoint)",
