@@ -4,17 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tribunl-mcp"
-version = "0.1.10"
-description = "MCP server for Tribunl: verify AI-generated code, research, or deliverables in a hardware-attested TEE before releasing payment or merging, and verify Tribunl Verdict Format (TVF) v0.1 verdicts from any issuer with declaration-aware trust, from Claude Desktop, Cursor, and other MCP clients"
+version = "0.1.11"
+description = "MCP server for Tribunl: check AI work in a hardware-attested TEE before you pay or merge, from Claude Desktop, Cursor, and other MCP clients. Verdicts, guard, spending, assertions, fast verdicts, check packs, reputation, free precedent search, TVF v0.1 verification, and Rubric Marketplace checklists. Publish your checklist, judge against house or author checklists live now, author earns 70% of the checklist fee."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Tribunl" }]
 dependencies = [
     "mcp>=2,<3",
-    "tribunl>=0.1.8",
+    "tribunl>=0.1.9",
 ]
-keywords = ["tribunl", "mcp", "model-context-protocol", "evaluation", "verdict", "tvf"]
+keywords = ["tribunl", "mcp", "model-context-protocol", "evaluation", "verdict", "tvf", "precedent", "rubric-marketplace", "checklist"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",

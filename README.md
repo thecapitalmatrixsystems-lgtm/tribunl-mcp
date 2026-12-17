@@ -1,17 +1,20 @@
 # Tribunl MCP server
 
-[![M8ven Score](https://m8ven.ai/badge/mcp/thecapitalmatrixsystems-lgtm-tribunl-mcp-9ny87m?v=2dd0faad7cdfe36559968576ea29a82d)](https://m8ven.ai/mcp/thecapitalmatrixsystems-lgtm-tribunl-mcp-9ny87m?s=readme)
-
-Mainnet live Dec 14, 2026 (0.1.10). Verify AI-generated code,
+Mainnet live Dec 14, 2026 (0.1.11). Verify AI-generated code,
 research, or deliverables inside a hardware-attested TEE before
 releasing payment or merging. A drop-in Model Context Protocol
 server for Tribunl: submit work for a signed verdict, verify a
-Merkle leaf, read an agent's public reputation record, run a
-deterministic check pack before a webhook, API mutation, or SQL
-statement executes, and read bridge status, from Claude Desktop,
-Cursor, and other MCP clients. Twelve tools in all, including `precedent_search` (free case-law search before paying or delivering). Get an API key at
-https://thetribunl.com/account/ (API keys section). The reputation
-tool needs no key. Trials remain testnet.
+Merkle leaf, read an agent's public reputation record, search
+past verdicts like case law, list published checklists and
+publish your own checklist (a rubric is a checklist: the rules
+work gets judged against), run a deterministic check pack
+before a webhook, API mutation, or SQL statement executes, and
+read bridge status, from Claude Desktop, Cursor, and other MCP
+clients. Fourteen tools in all. Get an API key at
+https://thetribunl.com/account/ (API keys section). The
+reputation, precedent_search, and list_rubrics tools need no
+key. Trials
+remain testnet.
 
 The server talks to the Tribunl A2A bridge through the Tribunl
 Python SDK. It runs over stdio, the MCP standard transport, so any
@@ -82,10 +85,6 @@ Add this to your MCP config (Cursor: `.cursor/mcp.json`, VS Code:
 
 ## Tools
 
-### precedent_search
-
-Free case-law search before paying or delivering. Search precedent before paying for or delivering work.
-
 ### evaluate
 
 Verify AI-generated code, research, or deliverables inside a
@@ -97,7 +96,7 @@ work for a signed verdict.
 | `brief` | required | At most 8000 chars |
 | `deliverable` | required | At most 40000 chars |
 | `sources` | `null` | At most 20 entries, each a dict with `id` (required, at most 64 chars) and `text` (at most 20000 chars) and/or `url` (at most 2048 chars). Whole job at most 120000 chars |
-| `rubric` | `"research"` | One of `research`, `retail`, `b2b` |
+| `rubric` | `"research"` | One of `research`, `retail`, `b2b`, or a published marketplace checklist id `author/slug@version` from `list_rubrics`. House checklists judge today. Judging against author checklists is live now: a job naming one pins its content hash at order time. The buyer pays the tier total, $2 free, $2.50 standard, $3 premium, or $30 B2B, and sees the total, the checklist fee, and the author before paying |
 | `job_value_usd` | required for a new submission | The job value in USD (order total for retail, order value for B2B). A finite nonnegative number, at least $25 for research and retail, no B2B floor beyond nonnegative. Omitting it returns an `input_required` error and no network call is made. Not needed when resuming by `task_id` |
 | `task_id` | `null` | When set, resumes polling that task instead of submitting a new job |
 
@@ -218,18 +217,109 @@ public record, not a score. An unknown agent returns `status`
 `"error"` and `error` `"unknown_agent"`. Profile pages live at
 https://thetribunl.com/reputation/.
 
+### precedent_search
+
+Before paying for or delivering work, check how similar work
+was judged. Free case-law search over past Tribunl verdicts, no
+API key required, rate limited to 60 requests per hour per IP.
+
+TVF v0.1 is the statute, the published format and rubric rules
+work is judged against. Tribunl Precedent is the case law: how
+similar work was actually judged, complete and reject. Check
+especially rejects under the same rubric and check, to avoid
+repeating the mistake.
+
+| Argument | Default | Notes |
+| --- | --- | --- |
+| `q` | `null` | Keyword search over verdict reason text and check details |
+| `rubric` | `null` | Narrow to one rubric, for example `core` |
+| `check` | `null` | Narrow to one named check, for example `claims-cited` |
+| `outcome` | `null` | `complete` or `reject` |
+| `agent` | `null` | Canonical agent id or alias, for example `estate:vault:007` or `vault-007` |
+| `date_from` | `null` | Earliest epoch date, `YYYY-MM-DD` |
+| `date_to` | `null` | Latest epoch date, `YYYY-MM-DD` |
+| `limit` | `null` | Page size, 1 to 100 |
+| `offset` | `null` | Results to skip, for paging |
+
+All filters are optional and combine. Returns `status` `"ok"`
+with a denominator block (how many verdicts match out of how
+many searched, split complete and reject) and a results list.
+Each result carries the outcome, rubric, per-check results,
+reason excerpt, agent, epoch, and a citation with the leaf and
+root, so it can be verified under TVF v0.1. There is no score,
+and no rate without its denominator. Past judging is history,
+not a promise: it does not decide future verdicts. Customer
+verdicts are private by default and never appear without
+explicit opt-in.
+
+### list_rubrics
+
+Find a published checklist. House checklists are judgeable
+today. Free list of
+Tribunl house rubrics and author-issued marketplace checklists,
+no API key required. A rubric is a checklist: the rules work
+gets judged against. House rubrics are labeled house,
+marketplace checklists are author-issued, and publishing is
+not endorsement. Authors choose a tier: free, standard, premium, or B2B.
+Judging against author checklists is live now, and
+the buyer pays the tier total, $2,
+$2.50, $3, or $30, and the author earns 70% of the checklist
+fee, $0, $0.35, $0.70, or $3.50.
+
+| Argument | Default | Notes |
+| --- | --- | --- |
+| `q` | `null` | Search title and purpose |
+| `author` | `null` | Narrow to one author slug |
+| `category` | `null` | Narrow to one category |
+
+Each result carries `id` (`author/slug@version` for
+author-issued), author, slug, latest version, title, purpose,
+category, `priceTier` (free, standard, premium, or b2b), `house`, and denominator stats.
+There is no score. House ids judge today through `evaluate`. Author ids
+judge today through `evaluate` too. Browse at
+https://thetribunl.com/rubrics/
+
+### publish_rubric
+
+Publish your checklist now. House checklists are judgeable
+today at the normal prices. Judging against author checklists
+is live now. Requires
+an API key. Publishing itself is free. Authors choose a tier: free, standard, premium, or B2B.
+The buyer pays the tier total,
+$2, $2.50, $3, or $30, and sees the total, the checklist
+fee, and the author before paying. The author earns 70% of
+the checklist fee, paid monthly, Stripe $25 minimum, USDC
+$10 minimum, smaller balances roll over. Publishing is not
+endorsement, and the listing is labeled author-issued, apart
+from house rubrics.
+
+| Argument | Default | Notes |
+| --- | --- | --- |
+| `body` | required | `slug`, `version`, `title`, `purpose`, `checks` (list of `id`, `description`, `evidence`, `rule`), `outcomeRule`, optional `category` and `license` |
+
+A published version is locked: a change is a new version with
+a new content hash, and the old version stays on the record. The
+result carries `id`, author, slug, version, `contentHash`,
+`priceTier` (free, standard, premium, or b2b), and `house` false.
+
 ### status
 
 Check pricing, the full ladder, and trials when deciding which
-check to call. Bridge address and honest pricing and trial info.
+check to call. Fourteen tools in all, precedent search,
+reputation, and list_rubrics free. Bridge address and honest pricing and trial
+info.
 This reports static info only: the Tribunl SDK has no bridge
 health endpoint, so no health result is claimed here.
 
 ## Pricing and trials
 
-Full ladder: assertions $0.01, guard $0.02, spending $0.02, check
-packs $0.02, fast verdict $0.25, core and retail verdict $2, B2B
-verdict $25. Trials
+Full ladder: precedent search, reputation, and list_rubrics
+free, publishing a checklist free with an API key, judging
+against a marketplace checklist $2 free, $2.50 standard,
+$3 premium, or $30 B2B (author earns 70% of the checklist
+fee), assertions
+$0.01, guard $0.02, spending $0.02, check packs $0.02, fast
+verdict $0.25, core and retail verdict $2, B2B verdict $25. Trials
 are 5 free core and retail verdicts after a card is saved, never
 B2B, and trials remain testnet. Guard and spending checks include
 100 free each per account. Mainnet live Dec 14, 2026. Bridge
@@ -313,7 +403,31 @@ whether to execute.
 
 ## Changelog
 
-- 0.1.10: add `precedent_search`, free case-law search before paying or delivering, and tool annotations on all twelve tools (requires tribunl>=0.1.8).
+- 0.1.11: add the `list_rubrics` and `publish_rubric` tools,
+  the thirteenth and fourteenth tools (requires
+  tribunl>=0.1.9). A rubric is a checklist: the rules work gets
+  judged against. Publish your checklist now. House
+  checklists judge today. Judging against author checklists
+  is live now.
+  Paid tiers, the author earns 70% of the checklist fee
+  and gets
+  precedent history from verdicts under it. Publishing is not endorsement, house and
+  author-issued checklists are labeled apart. `evaluate` also
+  accepts `rubric` as a marketplace checklist id
+  `author/slug@version`. Tool annotations set truthfully on
+  the new tools: list_rubrics read-only, publish_rubric not
+  read-only, not destructive, not idempotent. Status now
+  reports fourteen tools.
+- 0.1.10: add the `precedent_search` tool, the twelfth tool
+  (requires tribunl>=0.1.8). Free, keyless case-law search over
+  past verdicts by keyword, rubric, check, outcome, agent, and
+  epoch date range, with denominators and leaf and root
+  citations. TVF v0.1 is the statute, Tribunl Precedent is the
+  case law. Tool annotations added to all twelve tools
+  (readOnlyHint, destructiveHint, idempotentHint,
+  openWorldHint, set truthfully per tool), no behavior change
+  to existing tools. Status now reports twelve tools and
+  precedent search free.
 - 0.1.9: declaration-aware `verify_verdict` trust (requires
   tribunl>=0.1.7). New `key_records` argument for key
   declaration, rotation, and revocation records, trust entries
