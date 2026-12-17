@@ -19,6 +19,19 @@ https://a2a.thetribunl.com:
   is the case law. Before paying for or delivering work, check
   how similar work was judged, especially rejects under the
   same rubric and check.
+- list_rubrics: free list of published checklists, no API key
+  required. A rubric is a checklist: the rules work gets judged
+  against. House rubrics are labeled house, marketplace
+  checklists are author-issued. Publishing is not endorsement.
+- publish_rubric: publish your checklist now with an API key
+  and a priceTier (free, standard, premium, or b2b). House
+  checklists are judgeable today. Judging against author
+  checklists is live now, and the buyer
+  pays the tier total and sees the total, the
+  checklist fee, and the author before paying. The author
+  earns 70% of the checklist fee, paid monthly by Stripe at
+  $25 or more or USDC at $10 or more, smaller balances roll
+  over.
 - verify: verify a Merkle leaf against its evidence bundle and
   the epoch root in the VerdictRegistry, Base mainnet first with
   Base Sepolia fallback for epochs before the Dec 14, 2026
@@ -31,7 +44,7 @@ https://a2a.thetribunl.com:
   and revocation records check the verdict signer against the
   declared key timeline. There is no signing tool here by
   design: agents verify, issuers sign in their own
-  infrastructure with their own keys. Twelve tools in all.
+  infrastructure with their own keys. Fourteen tools in all.
 - status: bridge address plus honest static pricing and trial info.
 
 Auth is the TRIBUNL_API_KEY environment variable only. The key
@@ -103,7 +116,14 @@ RUBRICS = ("research", "retail", "b2b")
 # the Tribunl bridge or reads the chain; status is static local
 # info, so it is the one closed-world tool. precedent_search is
 # a free read-only lookup like reputation, so it carries the
-# read-only set.
+# read-only set. list_rubrics is the same free read-only shape.
+# publish_rubric creates a locked published version and is not
+# read-only; it is not destructive (nothing is deleted or
+# overwritten, a change is a new version) and not idempotent
+# (publishing the same version twice is refused, not replayed),
+# so it carries the paid set without any payment claim in copy:
+# publishing itself is free, judging against the checklist is
+# what buyers pay for.
 READ_ONLY_ANNOTATIONS = ToolAnnotations(
     read_only_hint=True,
     destructive_hint=False,
@@ -123,6 +143,14 @@ PAID_IDEMPOTENT_ANNOTATIONS = ToolAnnotations(
     open_world_hint=True,
 )
 PAID_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=False,
+    open_world_hint=True,
+)
+# Same hints as PAID_ANNOTATIONS, named apart so publish copy
+# never implies a charge for publishing.
+PUBLISH_ANNOTATIONS = ToolAnnotations(
     read_only_hint=False,
     destructive_hint=False,
     idempotent_hint=False,
@@ -159,7 +187,23 @@ server = MCPServer(
         "especially rejects under the same rubric and check "
         "(precedent_search, free, no API key required; TVF "
         "v0.1 is the statute, Tribunl Precedent is the case "
-        "law). Verify a verdict receipt "
+        "law). Find a published checklist to judge against "
+        "(list_rubrics, free, no API key required; a rubric is "
+        "a checklist, the rules work gets judged against; "
+        "house rubrics are labeled house and marketplace "
+        "checklists are author-issued, publishing is not "
+        "endorsement). Publish your own checklist now "
+        "(publish_rubric, API key required, priceTier free, "
+        "standard, premium, or b2b; the author earns 70% of "
+        "the checklist fee, paid monthly, Stripe $25 minimum, "
+        "USDC $10 minimum, smaller balances roll over). "
+        "House checklists are judgeable today at the normal "
+        "prices. Judging against author checklists is "
+        "live now, and the buyer pays "
+        "the tier total and sees the total, the checklist "
+        "fee, and the author before paying. A job naming "
+        "rubric author/slug@version "
+        "pins the content hash at order time. Verify a verdict receipt "
         "before relying on it (verify, Base mainnet first with "
         "Base Sepolia fallback for pre-cutover epochs). Verify "
         "a Tribunl Verdict Format (TVF) v0.1 verdict from any "
@@ -331,7 +375,17 @@ def evaluate(
     The brief describes the work to judge and the deliverable is
     the delivered work. Sources is an optional list of {id, text
     and/or url} entries. Rubric is research, retail, or b2b
-    (default research). job_value_usd is required for every new
+    (default research), or a published marketplace checklist id
+    "author/slug@version" from list_rubrics. A rubric is a
+    checklist: the rules work gets judged against. House
+    checklists judge today. Judging against author checklists
+    is live now: a job naming one pins
+    the checklist content hash at order time. The buyer pays the tier total, $2 free, $2.50 standard, $3
+    premium, or $30 B2B, and sees the total, the checklist
+    fee, and the author before paying. The author earns 70%
+    of the checklist fee.
+    Publishing a checklist is not endorsement. job_value_usd is
+    required for every new
     submission: the value of the job in USD (the order total for
     retail, the order value for B2B), a finite nonnegative number,
     at least $25 for research and retail, no B2B floor beyond
@@ -345,14 +399,25 @@ def evaluate(
     resumes polling that task instead of submitting a new job, and
     job_value_usd is not needed again.
     """
-    if rubric not in RUBRICS:
+    marketplace_rubric = None
+    if rubric in RUBRICS:
+        job_type = rubric
+    elif isinstance(rubric, str) and "/" in rubric:
+        # Marketplace checklist id author/slug@version. Judged
+        # at the normal $2 verdict price while rubrics are
+        # free, so the core job-value floor applies. The SDK
+        # validates the id shape before any network call.
+        marketplace_rubric = rubric
+        job_type = "research"
+    else:
         return _error(
             "input_required",
-            f"rubric must be one of {', '.join(RUBRICS)}, "
+            f"rubric must be one of {', '.join(RUBRICS)} or a "
+            "marketplace checklist id author/slug@version, "
             f"got {rubric!r}",
         )
     if not task_id:
-        problem = _job_value_problem(rubric, job_value_usd)
+        problem = _job_value_problem(job_type, job_value_usd)
         if problem:
             return _error("input_required", problem)
     try:
@@ -366,9 +431,10 @@ def evaluate(
             result = client.evaluate(
                 brief,
                 deliverable,
-                job_type=rubric,
+                job_type=job_type,
                 sources=sources,
                 job_value_usd=job_value_usd,
+                rubric=marketplace_rubric,
             )
     except AuthenticationError as exc:
         return _error("authentication", str(exc))
@@ -629,6 +695,105 @@ def precedent_search(q: str | None = None,
     return result
 
 
+
+@server.tool(annotations=READ_ONLY_ANNOTATIONS)
+def list_rubrics(q: str | None = None,
+                 author: str | None = None,
+                 category: str | None = None) -> dict:
+    """Find a published checklist. House checklists are judgeable
+    today. Free list of Tribunl house rubrics and author-issued marketplace
+    checklists, no API key required.
+
+    A rubric is a checklist: the rules work gets judged against.
+    House rubrics (core, retail, b2b) are labeled house.
+    Marketplace checklists are author-issued and publishing is
+    not endorsement. Authors choose a tier: free, standard,
+    premium, or B2B. Judging against author checklists is
+    live now, and the buyer pays the
+    tier total, $2, $2.50, $3, or $30, and the author earns
+    70% of the checklist fee, $0, $0.35, $0.70, or $3.50.
+
+    q searches title and purpose, author narrows to one author
+    slug, category narrows to one category. All filters are
+    optional and combine. Each result carries id
+    (author/slug@version for author-issued), author, slug,
+    latestVersion, title, purpose, category, priceTier
+    (free, standard, premium, or b2b),
+    house, and stats with verdicts, complete, reject, appeals,
+    and lastJudgedAt. Counts carry their denominator. There is
+    no score. House ids judge today through evaluate. Author ids
+    judge today through evaluate too.
+    """
+    try:
+        client = _micro_client(require_key=False)
+        record = client.list_rubrics(
+            q=q, author=author, category=category)
+    except InputRequiredError as exc:
+        return _error("input_required", str(exc))
+    except RateLimitError as exc:
+        return _error("rate_limited", str(exc))
+    except AttributeError:
+        return _error(
+            "bridge_error",
+            "the installed tribunl SDK has no list_rubrics "
+            "method; tribunl-mcp 0.1.11 requires tribunl>=0.1.9")
+    except TribunlError as exc:
+        return _error("bridge_error", str(exc))
+    if not isinstance(record, dict):
+        return _error("bridge_error",
+                      f"unexpected rubrics record: {record!r}")
+    result = {"status": "ok"}
+    for key, value in record.items():
+        result["rubrics_status" if key == "status" else key] = value
+    return result
+
+
+@server.tool(annotations=PUBLISH_ANNOTATIONS)
+def publish_rubric(body: dict) -> dict:
+    """Publish your checklist now. House checklists are
+    judgeable today at the normal prices. Judging against
+    author checklists is live now. Requires
+    an API key. Publishing itself is free.
+
+    A rubric is a checklist: the rules work gets judged against.
+    Choose a priceTier: free, standard, premium, or b2b. The
+    buyer pays the tier total,
+    $2, $2.50, $3, or $30, and sees the total, the
+    checklist fee, and the author before paying. The author
+    earns 70% of the checklist fee, $0, $0.35, $0.70, or
+    $3.50, paid monthly by Stripe at $25 or more or USDC at
+    $10 or more, smaller balances roll over. No earnings are
+    promised. The author keeps ownership and may offer the
+    checklist under CC BY. Publishing is not endorsement,
+    and the listing is labeled author-issued, apart from
+    house rubrics.
+
+    Body fields: slug, version, title, purpose, checks (a list
+    of {id, description, evidence, rule}), outcomeRule, and
+    optional category, license, and priceTier. Example:
+    {"slug": "research-citations", "version": "1.0.0",
+    "title": "Research citations", "purpose": "Every claim
+    is cited.", "priceTier": "standard", "checks": [{"id":
+    "claims-cited", "description": "Claims carry citations",
+    "evidence": "Source list", "rule": "Pass when every claim
+    cites a source"}], "outcomeRule": "Complete when every
+    check passes."}.
+
+    A published version is locked: a change is a new version
+    with a new content hash, and the old version stays on the
+    record. The result carries id (author/slug@version),
+    author, slug, version, contentHash, priceTier as chosen,
+    and house false.
+    """
+    try:
+        return _micro_call(lambda c: c.publish_rubric(body))
+    except AttributeError:
+        return _error(
+            "bridge_error",
+            "the installed tribunl SDK has no publish_rubric "
+            "method; tribunl-mcp 0.1.11 requires tribunl>=0.1.9")
+
+
 @server.tool(annotations=READ_ONLY_ANNOTATIONS)
 def verify(leaf: str, bundle: dict | None = None,
            proof: list[str] | None = None,
@@ -758,7 +923,7 @@ def verify_verdict(verdict: dict,
 @server.tool(annotations=STATUS_ANNOTATIONS)
 def status() -> dict:
     """Check pricing, the full ladder, and trials when deciding
-    which check to call. Twelve tools in all. Full ladder:
+    which check to call. Fourteen tools in all. Full ladder:
     precedent search and reputation free, assertions $0.01,
     guard $0.02, spending $0.02, check packs $0.02, fast
     verdict $0.25, core and retail verdict $2, B2B verdict $25.
@@ -793,8 +958,8 @@ def status() -> dict:
             },
             "cutover_epoch": tribunl.REGISTRY_CUTOVER_EPOCH,
         },
-        "tools": 12,
-        "pricing_usd": {"core": 2.00, "retail": 2.00, "b2b": 25.00, "guard_check": 0.02, "spend_check": 0.02, "assertion": 0.01, "fast_verdict": 0.25, "check_pack": 0.02, "reputation": 0.00, "precedent_search": 0.00},
+        "tools": 14,
+        "pricing_usd": {"core": 2.00, "retail": 2.00, "b2b": 25.00, "guard_check": 0.02, "spend_check": 0.02, "assertion": 0.01, "fast_verdict": 0.25, "check_pack": 0.02, "reputation": 0.00, "precedent_search": 0.00, "list_rubrics": 0.00, "publish_rubric": 0.00, "marketplace_rubric_verdict_free": 2.00, "marketplace_rubric_verdict_standard": 2.50, "marketplace_rubric_verdict_premium": 3.00, "marketplace_rubric_verdict_b2b": 30.00, "checklist_author_share_standard": 0.35, "checklist_author_share_premium": 0.70, "checklist_author_share_b2b": 3.50},
         "check_pack": (
             "$0.02 deterministic packs api-webhook-payload and "
             "sql-data-mutation, keyless x402 or prepaid balance, "
@@ -823,6 +988,25 @@ def status() -> dict:
             "case law; denominators and citations, no score; "
             "before paying for or delivering work, check how "
             "similar work was judged"
+        ),
+        "rubric_marketplace": (
+            "a rubric is a checklist, the rules work gets "
+            "judged against; publish your checklist with "
+            "publish_rubric now; house checklists judge today, "
+            "judging against author checklists is live now, "
+            "and the buyer pays "
+            "the tier total and sees the total, the "
+            "checklist fee, and the author before paying; "
+            "authors choose free, standard, premium, or B2B "
+            "and earn 70% of the checklist fee, paid monthly, "
+            "Stripe $25 minimum, USDC $10 minimum, smaller "
+            "balances roll over, no earnings promised; "
+            "publishing "
+            "is not endorsement, house rubrics are labeled "
+            "house and marketplace checklists are "
+            "author-issued; list_rubrics is free with no API "
+            "key; a job naming rubric author/slug@version "
+            "pins the content hash at order time"
         ),
         "tvf": (
             "Tribunl Verdict Format v0.1 reference verifier in "

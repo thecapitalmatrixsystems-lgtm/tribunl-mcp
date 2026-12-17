@@ -1,4 +1,4 @@
-"""Tribunl MCP server entry point (python -m tribunl_mcp)."""
+"""Run the Tribunl MCP server: python -m tribunl_mcp (stdio)."""
 
 from tribunl_mcp.server import main
 
