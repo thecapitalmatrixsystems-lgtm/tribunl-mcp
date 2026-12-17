@@ -49,6 +49,15 @@ bridge address (default https://a2a.thetribunl.com):
 export TRIBUNL_API_URL="https://a2a.thetribunl.com"
 ```
 
+## Hosted
+
+No install needed.
+
+- Add Tribunl by URL in Claude or any remote MCP client: https://a2a.thetribunl.com/mcp
+- Six free read-only tools, no account or sign-in: `precedent_search`, `reputation`, `verify_verdict`, `status`, `verify`, `list_rubrics`.
+- Submitted to the Claude Connectors Directory on Dec 17, 2026. In review.
+- Docs: https://thetribunl.com/mcp/
+
 ## Claude Desktop
 
 Add this to your Claude Desktop config file (`claude_desktop_config.json`):
