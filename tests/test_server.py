@@ -24,8 +24,10 @@ from unittest.mock import patch
 
 STAGING = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(STAGING))
-# tribunl-mcp 0.1.9 requires tribunl>=0.1.7 (declaration-aware
-# TVF v0.1 reference verifier). Until that SDK is published and
+# tribunl-mcp 0.1.11 requires tribunl>=0.1.9 (Rubric
+# Marketplace checklist tools plus precedent search and the
+# declaration-aware TVF v0.1 reference verifier).
+# Until that SDK is published and
 # installed, run
 # against the sibling SDK source when it is present, so the
 # tests exercise the exact pairing that will ship.
@@ -33,7 +35,7 @@ SDK_STAGING = Path(__file__).resolve().parents[2] / "tribunl"
 if (SDK_STAGING / "tribunl.py").exists():
     sys.path.insert(0, str(SDK_STAGING))
 
-from tribunl_mcp.server import check_pack, evaluate, reputation, status, verify, verify_verdict  # noqa: E402
+from tribunl_mcp.server import check_pack, evaluate, list_rubrics, precedent_search, publish_rubric, reputation, status, verify, verify_verdict  # noqa: E402
 
 import tribunl  # noqa: E402
 
@@ -468,8 +470,8 @@ class RegistryVerifyTests(ToolTestCase):
 
     def test_versions_are_the_staged_pairing(self):
         import tribunl_mcp
-        self.assertEqual(tribunl.__version__, "0.1.7")
-        self.assertEqual(tribunl_mcp.__version__, "0.1.9")
+        self.assertEqual(tribunl.__version__, "0.1.9")
+        self.assertEqual(tribunl_mcp.__version__, "0.1.11")
 
     def test_verify_post_cutover_mainnet_first(self):
         bundle, leaf = self.bundle_on("2026-12-14T08:00:00Z")
@@ -592,6 +594,203 @@ class ReputationTests(ToolTestCase):
         self.assertEqual(mock.call_count, 0)
 
 
+class PrecedentTests(ToolTestCase):
+    RESULT = {
+        "denominator": {"searched": 528, "matched": 14,
+                        "complete": 9, "reject": 5},
+        "results": [
+            {"jobId": 2026121401, "agentId": "estate:vault:001",
+             "outcome": "reject", "rubric": "core",
+             "epoch": "2026-12-14",
+             "citation": "Tribunl verdict 2026121401, "
+                         "estate:vault:001, reject, rubric core "
+                         "0.2, epoch 2026-12-14"},
+        ],
+    }
+
+    def test_precedent_search_keyless(self):
+        mock = self.mock_urlopen([FakeResponse(self.RESULT)])
+        with patch.dict("os.environ", {}, clear=True):
+            result = precedent_search(rubric="core",
+                                      check="claims-cited",
+                                      outcome="reject", limit=10)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["denominator"]["matched"], 14)
+        self.assertEqual(result["denominator"]["complete"], 9)
+        self.assertEqual(result["denominator"]["reject"], 5)
+        self.assertEqual(result["results"][0]["outcome"], "reject")
+        request = self.request_of(mock)
+        self.assertEqual(request.get_method(), "GET")
+        self.assertEqual(
+            request.full_url,
+            "https://a2a.thetribunl.com/precedent"
+            "?rubric=core&check=claims-cited"
+            "&outcome=reject&limit=10")
+        self.assertIsNone(request.get_header("X-api-key"))
+
+    def test_precedent_search_all_filters(self):
+        mock = self.mock_urlopen([FakeResponse(self.RESULT)])
+        result = precedent_search(
+            q="citation missing", agent="vault-007",
+            date_from="2026-12-01", date_to="2026-12-14",
+            offset=20)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(
+            self.request_of(mock).full_url,
+            "https://a2a.thetribunl.com/precedent"
+            "?q=citation+missing&agent=vault-007"
+            "&from=2026-12-01&to=2026-12-14&offset=20")
+
+    def test_precedent_search_bad_input_no_network(self):
+        mock = self.mock_urlopen([])
+        for kwargs in ({"outcome": "pass"}, {"limit": 0},
+                       {"limit": 101}, {"offset": -1}):
+            result = precedent_search(**kwargs)
+            self.assertEqual(result["status"], "error")
+            self.assertEqual(result["error"], "input_required")
+        self.assertEqual(mock.call_count, 0)
+
+    def test_precedent_search_rate_limited(self):
+        import io
+        from urllib.error import HTTPError
+        body = json.dumps({
+            "error": "rate_limited",
+            "message": "rate limited"}).encode()
+        err = HTTPError(
+            "https://a2a.thetribunl.com/precedent",
+            429, "Too Many Requests", {}, io.BytesIO(body))
+        self.mock_urlopen([err])
+        result = precedent_search(outcome="reject")
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["error"], "rate_limited")
+
+
+
+class RubricMarketplaceTests(ToolTestCase):
+    LIST = {"rubrics": [
+        {"id": "acme/research-citations@1.0.0", "author": "acme",
+         "slug": "research-citations", "latestVersion": "1.0.0",
+         "title": "Research citations", "purpose": "Cited work",
+         "category": "research", "priceTier": "free",
+         "house": False,
+         "stats": {"verdicts": 3, "complete": 2, "reject": 1,
+                   "appeals": 0, "lastJudgedAt": None}}],
+        "count": 1}
+    BODY = {"slug": "research-citations", "version": "1.0.0",
+            "title": "Research citations",
+            "purpose": "Every claim is cited.",
+            "checks": [{"id": "claims-cited",
+                        "description": "Claims carry citations",
+                        "evidence": "Source list",
+                        "rule": "Pass when every claim cites"}],
+            "outcomeRule": "Complete when every check passes."}
+
+    def test_list_rubrics_keyless(self):
+        mock = self.mock_urlopen([FakeResponse(self.LIST)])
+        with patch.dict("os.environ", {}, clear=True):
+            result = list_rubrics(q="citations", author="acme")
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["count"], 1)
+        self.assertFalse(result["rubrics"][0]["house"])
+        request = self.request_of(mock)
+        self.assertEqual(
+            request.full_url,
+            "https://a2a.thetribunl.com/rubrics"
+            "?q=citations&author=acme")
+        self.assertIsNone(request.get_header("X-api-key"))
+
+    def test_publish_rubric_with_key(self):
+        mock = self.mock_urlopen([FakeResponse(
+            {"id": "acme/research-citations@1.0.0",
+             "author": "acme", "slug": "research-citations",
+             "version": "1.0.0", "contentHash": "sha256:abc",
+             "priceTier": "free", "house": False})])
+        result = publish_rubric(dict(self.BODY))
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["priceTier"], "free")
+        self.assertFalse(result["house"])
+        request = self.request_of(mock)
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.full_url,
+                         "https://a2a.thetribunl.com/rubrics")
+        self.assertEqual(request.get_header("X-api-key"),
+                         "test-key-123")
+        self.assertEqual(self.body_of(mock)["slug"],
+                         "research-citations")
+
+    def test_publish_rubric_bad_body_no_network(self):
+        mock = self.mock_urlopen([])
+        result = publish_rubric({"slug": "x"})
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["error"], "input_required")
+        self.assertEqual(mock.call_count, 0)
+
+    def test_publish_rubric_missing_key(self):
+        mock = self.mock_urlopen([])
+        with patch.dict("os.environ", {}, clear=True):
+            result = publish_rubric(dict(self.BODY))
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["error"], "authentication")
+        self.assertEqual(mock.call_count, 0)
+
+    def test_publish_rubric_price_tier(self):
+        mock = self.mock_urlopen([FakeResponse(
+            {"id": "acme/research-citations@1.0.0",
+             "priceTier": "premium", "house": False})])
+        result = publish_rubric(
+            dict(self.BODY, priceTier="premium"))
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["priceTier"], "premium")
+        self.assertEqual(self.body_of(mock)["priceTier"],
+                         "premium")
+
+    def test_publish_rubric_bad_tier_no_network(self):
+        mock = self.mock_urlopen([])
+        result = publish_rubric(
+            dict(self.BODY, priceTier="gold"))
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["error"], "input_required")
+        self.assertEqual(mock.call_count, 0)
+
+    def test_status_pricing_tiers(self):
+        result = status()
+        pricing = result["pricing_usd"]
+        self.assertEqual(
+            pricing["marketplace_rubric_verdict_standard"], 2.50)
+        self.assertEqual(
+            pricing["marketplace_rubric_verdict_premium"], 3.00)
+        self.assertEqual(
+            pricing["marketplace_rubric_verdict_b2b"], 30.00)
+        self.assertEqual(
+            pricing["checklist_author_share_standard"], 0.35)
+        self.assertIn("70% of the checklist fee",
+                      result["rubric_marketplace"])
+
+    def test_evaluate_marketplace_rubric(self):
+        mock = self.mock_urlopen([
+            FakeResponse({"jsonrpc": "2.0", "id": "a",
+                          "result": {"task": {"id": "task-1"}}}),
+            FakeResponse(completed_task(self.bundle, self.leaf)),
+        ])
+        result = evaluate(
+            "B.", "D.", rubric="acme/research-citations@1.0.0",
+            job_value_usd=100)
+        self.assertEqual(result["status"], "verdict")
+        data = self.body_of(mock, 0)["params"]["message"]["parts"][1]["data"]
+        self.assertEqual(data["rubric"],
+                         "acme/research-citations@1.0.0")
+        self.assertEqual(data["jobType"], "research")
+
+    def test_evaluate_marketplace_rubric_job_floor(self):
+        mock = self.mock_urlopen([])
+        result = evaluate(
+            "B.", "D.", rubric="acme/research-citations@1.0.0",
+            job_value_usd=10)
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["error"], "input_required")
+        self.assertEqual(mock.call_count, 0)
+
+
 class CheckPackTests(ToolTestCase):
     RESULT = {
         "pack_id": "9f2c", "pack": "sql-data-mutation",
@@ -678,11 +877,28 @@ class StatusTests(ToolTestCase):
              "sepolia": {"chain_id": 84532,
                          "address": tribunl.VERDICT_REGISTRY_SEPOLIA},
              "cutover_epoch": 20261214})
+        self.assertEqual(result["tools"], 14)
         self.assertEqual(result["pricing_usd"],
                          {"core": 2.00, "retail": 2.00, "b2b": 25.00,
                           "guard_check": 0.02, "spend_check": 0.02,
                           "assertion": 0.01, "fast_verdict": 0.25,
-                          "check_pack": 0.02})
+                          "check_pack": 0.02, "reputation": 0.00,
+                          "precedent_search": 0.00,
+                          "list_rubrics": 0.00,
+                          "publish_rubric": 0.00,
+                          "marketplace_rubric_verdict_free": 2.00,
+                          "marketplace_rubric_verdict_standard": 2.50,
+                          "marketplace_rubric_verdict_premium": 3.00,
+                          "marketplace_rubric_verdict_b2b": 30.00,
+                          "checklist_author_share_standard": 0.35,
+                          "checklist_author_share_premium": 0.70,
+                          "checklist_author_share_b2b": 3.50})
+        self.assertIn("checklist", result["rubric_marketplace"])
+        self.assertIn("70% of the checklist fee",
+                      result["rubric_marketplace"])
+        self.assertIn("not endorsement", result["rubric_marketplace"])
+        self.assertIn("free case-law search", result["precedent"])
+        self.assertIn("no API key required", result["precedent"])
         self.assertIn("api-webhook-payload", result["check_pack"])
         self.assertIn("sql-data-mutation", result["check_pack"])
         self.assertIn("5 free verdicts", result["trials"])
@@ -874,7 +1090,15 @@ class StdioSmokeTests(unittest.TestCase):
             def do_POST(self):
                 length = int(self.headers.get("Content-Length", 0))
                 self.rfile.read(length)
-                if self.path == "/checks/pack":
+                if self.path == "/rubrics":
+                    self._send({
+                        "id": "acme/research-citations@1.0.0",
+                        "author": "acme",
+                        "slug": "research-citations",
+                        "version": "1.0.0",
+                        "contentHash": "sha256:abc",
+                        "priceTier": "free", "house": False})
+                elif self.path == "/checks/pack":
                     self._send({
                         "pack_id": "9f2c",
                         "pack": "sql-data-mutation",
@@ -903,6 +1127,35 @@ class StdioSmokeTests(unittest.TestCase):
                                           "passRate": 0.6429},
                         "history": [{"epoch": "2026-12-13"}],
                     })
+                elif self.path.startswith("/precedent"):
+                    self._send({
+                        "denominator": {"searched": 528,
+                                        "matched": 14,
+                                        "complete": 9,
+                                        "reject": 5},
+                        "results": [{
+                            "jobId": 2026121401,
+                            "agentId": "estate:vault:001",
+                            "outcome": "reject",
+                            "rubric": "core",
+                            "epoch": "2026-12-14",
+                            "citation": "Tribunl verdict "
+                                        "2026121401"}],
+                    })
+                elif self.path.startswith("/rubrics"):
+                    self._send({"rubrics": [{
+                        "id": "acme/research-citations@1.0.0",
+                        "author": "acme",
+                        "slug": "research-citations",
+                        "latestVersion": "1.0.0",
+                        "title": "Research citations",
+                        "purpose": "Cited work",
+                        "category": "research",
+                        "priceTier": "free", "house": False,
+                        "stats": {"verdicts": 3, "complete": 2,
+                                  "reject": 1, "appeals": 0,
+                                  "lastJudgedAt": None}}],
+                        "count": 1})
                 elif self.path == "/tasks/task-1":
                     self._send(completed_task(
                         StdioSmokeTests.bundle,
@@ -983,10 +1236,50 @@ class StdioSmokeTests(unittest.TestCase):
                           "method": "tools/list"})
         listed = self._read(proc)
         names = sorted(t["name"] for t in listed["result"]["tools"])
-        self.assertEqual(names, ["assertion", "check_balance", "check_pack", "evaluate", "fast_verdict", "guard_check", "reputation", "spend_check", "status", "verify", "verify_verdict"])
-        self.assertEqual(len(names), 11)
+        self.assertEqual(names, ["assertion", "check_balance", "check_pack", "evaluate", "fast_verdict", "guard_check", "list_rubrics", "precedent_search", "publish_rubric", "reputation", "spend_check", "status", "verify", "verify_verdict"])
+        self.assertEqual(len(names), 14)
         self.assertFalse(any("sign" in name for name in names),
                          "no signing tool by design")
+        # Every tool carries all four annotations, set truthfully:
+        # read-only lookups repeat safely, paid tools are never
+        # destructive, idempotent only where the bridge replays
+        # (guard and spend require an idempotency_key; assertion,
+        # fast verdict, and check pack replay only with a caller
+        # supplied key, so they do not claim it), and status is
+        # static local info, the one closed-world tool.
+        read_only = {"readOnlyHint": True,
+                     "destructiveHint": False,
+                     "idempotentHint": True,
+                     "openWorldHint": True}
+        paid_idempotent = {"readOnlyHint": False,
+                           "destructiveHint": False,
+                           "idempotentHint": True,
+                           "openWorldHint": True}
+        paid = {"readOnlyHint": False,
+                "destructiveHint": False,
+                "idempotentHint": False,
+                "openWorldHint": True}
+        expected_annotations = {
+            "evaluate": paid,
+            "guard_check": paid_idempotent,
+            "spend_check": paid_idempotent,
+            "assertion": paid,
+            "fast_verdict": paid,
+            "check_pack": paid,
+            "check_balance": read_only,
+            "reputation": read_only,
+            "precedent_search": read_only,
+            "list_rubrics": read_only,
+            "publish_rubric": paid,
+            "verify": read_only,
+            "verify_verdict": read_only,
+            "status": {**read_only, "openWorldHint": False},
+        }
+        for tool in listed["result"]["tools"]:
+            self.assertEqual(
+                tool.get("annotations"),
+                expected_annotations[tool["name"]],
+                f"annotations for {tool['name']}")
         verify_verdict_tool = next(
             t for t in listed["result"]["tools"]
             if t["name"] == "verify_verdict")
@@ -1009,6 +1302,43 @@ class StdioSmokeTests(unittest.TestCase):
         self.assertIn(
             "job_value_usd",
             evaluate_tool["inputSchema"]["properties"])
+        precedent_tool = next(
+            t for t in listed["result"]["tools"]
+            if t["name"] == "precedent_search")
+        precedent_description = " ".join(
+            precedent_tool["description"].lower().split())
+        self.assertIn(
+            "before paying for or delivering work, check how "
+            "similar work was judged",
+            precedent_description)
+        self.assertIn("statute", precedent_description)
+        self.assertIn("case law", precedent_description)
+        for param in ("q", "rubric", "check", "outcome", "agent",
+                      "date_from", "date_to", "limit", "offset"):
+            self.assertIn(
+                param,
+                precedent_tool["inputSchema"]["properties"])
+        list_tool = next(
+            t for t in listed["result"]["tools"]
+            if t["name"] == "list_rubrics")
+        list_description = " ".join(
+            list_tool["description"].lower().split())
+        self.assertIn("checklist", list_description)
+        self.assertIn("not endorsement", list_description)
+        for param in ("q", "author", "category"):
+            self.assertIn(
+                param, list_tool["inputSchema"]["properties"])
+        publish_tool = next(
+            t for t in listed["result"]["tools"]
+            if t["name"] == "publish_rubric")
+        publish_description = " ".join(
+            publish_tool["description"].lower().split())
+        self.assertIn("publish your checklist",
+                      publish_description)
+        self.assertIn("earns 70% of the checklist fee",
+                      publish_description)
+        self.assertIn(
+            "body", publish_tool["inputSchema"]["properties"])
         verify_tool = next(
             t for t in listed["result"]["tools"]
             if t["name"] == "verify")
@@ -1062,6 +1392,52 @@ class StdioSmokeTests(unittest.TestCase):
         self.assertEqual(result["status"], "ok")
         self.assertTrue(result["passed"])
         self.assertEqual(result["checks"][0]["status"], "pass")
+        self._send(proc, {"jsonrpc": "2.0", "id": 6,
+                          "method": "tools/call",
+                          "params": {"name": "precedent_search",
+                                     "arguments": {
+                                         "rubric": "core",
+                                         "outcome": "reject",
+                                         "limit": 5}}})
+        called = self._read(proc)
+        self.assertFalse(called["result"]["isError"])
+        result = json.loads(called["result"]["content"][0]["text"])
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["denominator"]["matched"], 14)
+        self.assertEqual(result["denominator"]["reject"], 5)
+        self.assertEqual(result["results"][0]["outcome"], "reject")
+        self._send(proc, {"jsonrpc": "2.0", "id": 7,
+                          "method": "tools/call",
+                          "params": {"name": "list_rubrics",
+                                     "arguments": {
+                                         "author": "acme"}}})
+        called = self._read(proc)
+        self.assertFalse(called["result"]["isError"])
+        result = json.loads(called["result"]["content"][0]["text"])
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["rubrics"][0]["priceTier"], "free")
+        self._send(proc, {"jsonrpc": "2.0", "id": 8,
+                          "method": "tools/call",
+                          "params": {"name": "publish_rubric",
+                                     "arguments": {"body": {
+                                         "slug": "research-citations",
+                                         "version": "1.0.0",
+                                         "title": "Research citations",
+                                         "purpose": "Every claim is cited.",
+                                         "checks": [{
+                                             "id": "claims-cited",
+                                             "description": "Claims carry citations",
+                                             "evidence": "Source list",
+                                             "rule": "Pass when every claim cites"}],
+                                         "outcomeRule": "Complete when every check passes."}}}})
+        called = self._read(proc)
+        self.assertFalse(called["result"]["isError"])
+        result = json.loads(called["result"]["content"][0]["text"])
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["id"],
+                         "acme/research-citations@1.0.0")
+        self.assertFalse(result["house"])
         proc.stdin.close()
         proc.wait(timeout=10)
         self.assertEqual(proc.returncode, 0)
