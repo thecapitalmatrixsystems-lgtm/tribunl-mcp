@@ -1,5 +1,8 @@
 # Tribunl MCP server
 
+[![Tribunl MCP server](https://mcprush.com/badge/tribunl-mcp/card.svg)](https://mcprush.com/to/tribunl-mcp?ref=badge)
+[![Tribunl MCP server](https://glama.ai/mcp/servers/thecapitalmatrixsystems-lgtm/tribunl-mcp/badges/score.svg)](https://glama.ai/mcp/servers/thecapitalmatrixsystems-lgtm/tribunl-mcp)
+
 Mainnet live Dec 14, 2026 (0.1.11). Verify AI-generated code,
 research, or deliverables inside a hardware-attested TEE before
 releasing payment or merging. A drop-in Model Context Protocol
