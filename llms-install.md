@@ -57,6 +57,7 @@ Install `tribunl-mcp` in an MCP client for the local MCP server, unchanged with 
 - `evaluate` is the seventh hosted tool and the paid tool. It requires OAuth with scope `tribunl:evaluate`.
 - OAuth consent binds your existing API key on the Tribunl consent page. Sign in there and approve the `tribunl:evaluate` scope to connect the hosted tool to that key.
 - Trials, Stripe checkout, and pricing are reused from the existing Tribunl account flow. Hosted `evaluate` uses the same trial, Stripe, and pricing setup tied to your API key.
+- GitHub Action: `thecapitalmatrixsystems-lgtm/tribunl-action@v1`, usable from GitHub today, not listed on the GitHub Marketplace yet. JavaScript/TypeScript SDK source: https://github.com/thecapitalmatrixsystems-lgtm/tribunl-js, not on npm yet, install from a local checkout.
 - The local MCP server is unchanged, with fourteen tools. The pip and uvx install above still applies to the local server.
 - Docs: [thetribunl.com/mcp](https://thetribunl.com/mcp/); Site: [thetribunl.com](https://thetribunl.com); Verdicts: [thetribunl.com/verdicts](https://thetribunl.com/verdicts)
 
