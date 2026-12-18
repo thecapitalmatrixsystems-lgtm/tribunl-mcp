@@ -56,6 +56,25 @@ Install `tribunl-mcp` in an MCP client. It provides fourteen tools:
 - Six free read-only tools, no account or sign-in: `precedent_search`, `reputation`, `verify_verdict`, `status`, `verify`, `list_rubrics`.
 - Docs: https://thetribunl.com/mcp/
 
+## Trust limits
+
+- Tribunl is a single judge checking work against fixed published checklists. It is usable on Base mainnet today. Start at https://thetribunl.com and browse verdicts at https://thetribunl.com/verdicts.
+- An attestation or signature proves the issuer, the process, and the integrity of the verdict record. It does not prove the verdict is correct.
+- Judging uses one primary model. There is no validator consensus behind a verdict.
+- An appeal is blind and uses a different model from the primary judge.
+
+## Pilot test protocol
+
+1. Use the 5 free trial verdicts on core checklist cases where you already know the answer. Include good work and work with planted flaws.
+2. Compare each verdict call and its reasoning against the known answer, check by check.
+3. For a borderline call, order an appeal through your website account. The appeal is $1.50 upfront within 48 hours.
+4. Trial receipts are testnet receipts, not mainnet receipts.
+5. Trial terms: 5 trials after a card is saved, core and retail house checklists only, with a $25 floor.
+
+## Anchored epoch root and precedent counts
+
+The Dec 16, 2026 epoch is the first signed epoch root anchored for Tribunl: `0x924242e1a51921dc57469e16c83c0ba56348060524b79c21e1bbd449794742e3`. That root was dual-published on Base mainnet and Base Sepolia on Dec 18, 2026. Canonical precedent counts: 584 precedent rows, made up of 572 vault rows and 12 self-issued reference rows, with 486 complete and 98 reject. These counts are a public record to inspect, not customer proof.
+
 ## Links
 
 - Site: https://thetribunl.com
