@@ -1,6 +1,6 @@
 # Install Tribunl MCP
 
-Install `tribunl-mcp` in an MCP client. It provides fourteen tools:
+Install `tribunl-mcp` in an MCP client for the local MCP server, unchanged with fourteen tools. Or use the hosted MCP server at https://a2a.thetribunl.com/mcp, live Dec 18, 2026 with seven tools: six free read tools with no auth, plus paid `evaluate` through OAuth with scope `tribunl:evaluate`. The local fourteen tools are:
 
 `evaluate`, `verify`, `verify_verdict`, `reputation`, `precedent_search`, `status`, `guard_check`, `spend_check`, `assertion`, `fast_verdict`, `check_pack`, `check_balance`, `list_rubrics`, `publish_rubric`
 
@@ -50,11 +50,15 @@ Install `tribunl-mcp` in an MCP client. It provides fourteen tools:
 - `uvx` not found: install `uv`, check that `uvx` is on your PATH, and restart the MCP client. Or use the pip alternative above.
 - Auth error: check that `TRIBUNL_API_KEY` is set in the config, with no extra spaces or quotes. Get or replace a key at https://thetribunl.com/account/ and restart the MCP client. The free tools `reputation`, `precedent_search`, and `list_rubrics` work with no key.
 
-## Hosted (no install)
+## Hosted (no install): paid OAuth live Dec 18, 2026, seven tools
 
 - Add Tribunl by URL in Claude or any remote MCP client: https://a2a.thetribunl.com/mcp
-- Six free read-only tools, no account or sign-in: `precedent_search`, `reputation`, `verify_verdict`, `status`, `verify`, `list_rubrics`.
-- Docs: https://thetribunl.com/mcp/
+- Six free read tools, no auth and no account or sign-in: `precedent_search`, `reputation`, `verify_verdict`, `status`, `verify`, `list_rubrics`.
+- `evaluate` is the seventh hosted tool and the paid tool. It requires OAuth with scope `tribunl:evaluate`.
+- OAuth consent binds your existing API key on the Tribunl consent page. Sign in there and approve the `tribunl:evaluate` scope to connect the hosted tool to that key.
+- Trials, Stripe checkout, and pricing are reused from the existing Tribunl account flow. Hosted `evaluate` uses the same trial, Stripe, and pricing setup tied to your API key.
+- The local MCP server is unchanged, with fourteen tools. The pip and uvx install above still applies to the local server.
+- Docs: [thetribunl.com/mcp](https://thetribunl.com/mcp/); Site: [thetribunl.com](https://thetribunl.com); Verdicts: [thetribunl.com/verdicts](https://thetribunl.com/verdicts)
 
 ## Trust limits
 
