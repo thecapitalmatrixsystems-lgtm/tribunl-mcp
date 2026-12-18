@@ -7,6 +7,12 @@ Install `tribunl-mcp` in an MCP client for the local MCP server, unchanged with 
 - Free with no API key: `reputation`, `precedent_search`, `list_rubrics`.
 - The other tools need an API key.
 
+## Independence: no stake in the outcome
+
+Almost everyone who could verify AI work has a reason to call that work complete. Model makers would judge agents built on their own models, or on a competitor's models. Cloud and agent platforms would judge work done on their own platforms. Payment networks and processors earn on each transaction that goes through, so a complete verdict is worth more to them than a reject. Audit and consulting firms often build and sell the same AI systems they would be asked to assure. That is the conflict auditor independence rules were written to break after Enron, when the firm checking the books also sold the client other services.
+
+Tribunl has no stake in the outcome. It sells no model, runs no agent platform, earns nothing when a payment settles, and builds no system it later judges. The verdict fee is the same for complete and reject, and Tribunl never holds funds. Rejects are published with their reasoning, appeals are re-judged blind by a different model family, and past verdicts stay searchable in Precedent. Full account: https://thetribunl.com/why-tribunl/#independence
+
 ## Prerequisites
 
 - [ ] Python 3.10 or later.
