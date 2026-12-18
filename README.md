@@ -13,7 +13,7 @@ publish your own checklist (a rubric is a checklist: the rules
 work gets judged against), run a deterministic check pack
 before a webhook, API mutation, or SQL statement executes, and
 read bridge status, from Claude Desktop, Cursor, and other MCP
-clients. Fourteen tools in all. Get an API key at
+clients. Fourteen tools in all in the local MCP server, unchanged. The hosted MCP server at https://a2a.thetribunl.com/mcp has seven tools: six free read tools with no auth, plus paid `evaluate` through OAuth (live Dec 18, 2026). Get an API key at
 https://thetribunl.com/account/ (API keys section). The
 reputation, precedent_search, and list_rubrics tools need no
 key. Trials
@@ -51,12 +51,16 @@ export TRIBUNL_API_URL="https://a2a.thetribunl.com"
 
 ## Hosted
 
-No install needed.
+No install needed. Hosted MCP paid OAuth is live Dec 18, 2026, with seven tools in all at https://a2a.thetribunl.com/mcp.
 
 - Add Tribunl by URL in Claude or any remote MCP client: https://a2a.thetribunl.com/mcp
-- Six free read-only tools, no account or sign-in: `precedent_search`, `reputation`, `verify_verdict`, `status`, `verify`, `list_rubrics`.
+- Six free read tools, no auth and no account or sign-in: `precedent_search`, `reputation`, `verify_verdict`, `status`, `verify`, `list_rubrics`.
+- `evaluate` is the seventh hosted tool and the paid tool. It requires OAuth with scope `tribunl:evaluate`.
+- OAuth consent binds your existing API key on the Tribunl consent page. Sign in there and approve the `tribunl:evaluate` scope to connect the hosted tool to that key.
+- Trials, Stripe checkout, and pricing are reused from the existing Tribunl account flow. Hosted `evaluate` uses the same trial, Stripe, and pricing setup tied to your API key.
+- The local MCP server is unchanged, with fourteen tools. The pip and uvx install above still applies to the local server.
 - Submitted to the Claude Connectors Directory on Dec 17, 2026. In review.
-- Docs: https://thetribunl.com/mcp/
+- Docs: [thetribunl.com/mcp](https://thetribunl.com/mcp/); Site: [thetribunl.com](https://thetribunl.com); Verdicts: [thetribunl.com/verdicts](https://thetribunl.com/verdicts)
 
 ## Claude Desktop
 
@@ -420,7 +424,7 @@ Tribunl is a single judge checking work against fixed published checklists. It i
 - An attestation or signature proves the issuer, the process, and the integrity of the verdict record. It does not prove the verdict is correct.
 - Judging uses one primary model. There is no validator consensus behind a verdict.
 - An appeal is blind and uses a different model from the primary judge.
-- Treat a verdict as a check against the published checklist named in the record, not as a guarantee that the underlying work is right in every respect.
+- Treat a verdict as a check against the published checklist named in the record, not as a promise that the underlying work is right in every respect.
 
 ## Pilot test protocol
 
