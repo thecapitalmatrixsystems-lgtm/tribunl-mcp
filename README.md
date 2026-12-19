@@ -500,3 +500,11 @@ Canonical precedent counts: 584 precedent rows, made up of 572 vault rows and 12
   tribunl>=0.1.4).
 
 <!-- mcp-name: com.thetribunl/tribunl -->
+
+
+## Pay on Complete
+
+Lock payment on your rail. Tribunl judges delivered work against the pinned checklist. Complete releases. Reject holds for revision, refund, or dispute under rail rules. Rail or parties hold funds. Tribunl never holds funds, no take rate. ACP escrow first, proven Base mainnet.
+
+Guide: https://thetribunl.com/pay-on-complete/
+Past verdicts: https://thetribunl.com/verdicts/
